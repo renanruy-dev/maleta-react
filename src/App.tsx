@@ -11,6 +11,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Smartphone,
@@ -40,8 +41,10 @@ import {
   type AutoCaptureDoneMessage,
   type CaptureResultMessage,
 } from "./lib/thumbnail";
+import { CodeViewer, formatAllFilesForCopy } from "./ui/CodeViewer";
 import { ComponentEditorModal } from "./ui/ComponentEditorModal";
 import { FilterBar } from "./ui/FilterBar";
+import { PropsAndDemoTab } from "./ui/PropsAndDemoTab";
 import { ScaledIframePreview } from "./ui/ScaledIframePreview";
 import { Sidebar, type TaxonomyKind } from "./ui/Sidebar";
 
@@ -84,6 +87,9 @@ export function App() {
 
   const [showLogsModal, setShowLogsModal] = useState(false);
   const [errorLogs, setErrorLogs] = useState<string[]>([]);
+  const [confirmingShutdown, setConfirmingShutdown] = useState(false);
+  const [serverStopped, setServerStopped] = useState(false);
+  const [isShuttingDown, setIsShuttingDown] = useState(false);
   const [editorState, setEditorState] = useState<{
     mode: "create" | "edit";
     component?: ComponentRecord;
@@ -344,12 +350,50 @@ export function App() {
   }, [activeComponent, selectedFile, codeFormat]);
 
   const openLogs = async () => {
-    const res = await fetch("/api/logs/errors");
-    if (res.ok) {
-      const data = (await res.json()) as { lines: string[] };
-      setErrorLogs(data.lines);
+    setConfirmingShutdown(false);
+    try {
+      const res = await fetch("/api/logs/errors");
+      if (res.ok) {
+        const data = (await res.json()) as { lines: string[] };
+        setErrorLogs(data.lines);
+      }
+    } catch {
+      // Server might already be stopped
     }
     setShowLogsModal(true);
+  };
+
+  const handleConfirmShutdown = async () => {
+    setIsShuttingDown(true);
+    try {
+      const res = await fetch("/api/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      });
+      if (res.ok) {
+        setServerStopped(true);
+        setConfirmingShutdown(false);
+      }
+    } finally {
+      setIsShuttingDown(false);
+    }
+  };
+
+  const handlePropsDemoSaved = async (updated: ComponentRecord) => {
+    setActiveComponent(updated);
+    setItems((prev) =>
+      prev.map((item) =>
+        item.component.meta.slug === updated.meta.slug
+          ? { ...item, component: updated }
+          : item
+      )
+    );
+    setSelectedFile((prevFile) =>
+      prevFile in updated.files ? prevFile : updated.meta.entryFile
+    );
+    setIframeKey((k) => k + 1);
+    await fetchCatalog(query);
   };
 
   const toggleFavorite = async (slug: string) => {
@@ -544,7 +588,7 @@ export function App() {
             className="px-3 py-2 rounded-xl text-xs font-medium border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1.5 cursor-pointer"
           >
             <FileTerminal className="w-3.5 h-3.5" />
-            <span>Logs</span>
+            <span>Logs / Status</span>
           </button>
 
           <button
@@ -1100,6 +1144,30 @@ export function App() {
                           </div>
                         )}
 
+                        {Object.keys(activeComponent.files).length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                "all-files",
+                                formatAllFilesForCopy(activeComponent.files, codeFormat)
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {copiedTarget === "all-files" ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-500" /> Todos
+                                copiados!
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" /> Copiar Todos os Arquivos
+                              </>
+                            )}
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => copyText("code", displayedCode)}
@@ -1119,9 +1187,7 @@ export function App() {
                       </div>
                     </div>
 
-                    <pre className="p-4 rounded-xl bg-zinc-900 text-zinc-100 text-xs font-mono overflow-x-auto leading-relaxed">
-                      <code>{displayedCode}</code>
-                    </pre>
+                    <CodeViewer code={displayedCode} fileName={selectedFile} />
                   </div>
                 )}
 
@@ -1156,15 +1222,10 @@ export function App() {
                 )}
 
                 {modalTab === "props" && (
-                  <div className="space-y-2 text-xs">
-                    <p className="text-zinc-500 dark:text-zinc-400">
-                      Props padrão atuais (<code>meta.json</code> /{" "}
-                      <code>Preview.tsx</code>):
-                    </p>
-                    <pre className="p-4 rounded-xl bg-zinc-900 text-zinc-100 font-mono">
-                      {JSON.stringify(activeComponent.meta.defaultProps, null, 2)}
-                    </pre>
-                  </div>
+                  <PropsAndDemoTab
+                    component={activeComponent}
+                    onSaved={(updated) => void handlePropsDemoSaved(updated)}
+                  />
                 )}
               </div>
             </div>
@@ -1172,7 +1233,7 @@ export function App() {
         </div>
       )}
 
-      {/* Timestamped Error Logs Modal */}
+      {/* Timestamped Error Logs & Server Status Modal */}
       {showLogsModal && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
@@ -1182,13 +1243,28 @@ export function App() {
             className="w-full max-w-3xl rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">
-                Histórico de Erros Datados (<code>logs/error.log</code>)
-              </h3>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-bold">
+                  Logs & Status do Servidor (<code>logs/error.log</code>)
+                </h3>
+                <div className="mt-1 flex items-center gap-2 text-xs">
+                  <span
+                    className={`inline-block w-2 h-2 rounded-full ${
+                      serverStopped ? "bg-zinc-400" : "bg-emerald-500"
+                    }`}
+                  />
+                  <span className="text-zinc-500 dark:text-zinc-400">
+                    {serverStopped
+                      ? "Servidor local encerrado."
+                      : "Servidor local ativo em http://localhost:5177"}
+                  </span>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowLogsModal(false)}
+                aria-label="Fechar logs"
                 className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1199,6 +1275,50 @@ export function App() {
                 ? errorLogs.join("\n")
                 : "Nenhum erro registrado até o momento."}
             </pre>
+
+            <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                Quando iniciado pelo atalho da Área de Trabalho, o servidor roda em
+                segundo plano sem janela visível.
+              </span>
+
+              {serverStopped ? (
+                <span className="text-xs font-semibold text-amber-500">
+                  Processo encerrado com segurança.
+                </span>
+              ) : confirmingShutdown ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isShuttingDown}
+                    onClick={() => setConfirmingShutdown(false)}
+                    className="px-3 py-1.5 rounded-lg text-xs border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isShuttingDown}
+                    onClick={() => void handleConfirmShutdown()}
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-500 text-white flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>
+                      {isShuttingDown ? "Encerrando..." : "Confirmar Encerramento"}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingShutdown(true)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium border border-red-500/30 text-red-500 hover:bg-red-500/10 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>Encerrar Servidor</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

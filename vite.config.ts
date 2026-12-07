@@ -18,6 +18,9 @@ export default defineConfig({
   server: {
     port: 5177,
     strictPort: true,
+    watch: {
+      ignored: ["**/library/**", "**/logs/**"],
+    },
   },
   preview: {
     port: 5177,

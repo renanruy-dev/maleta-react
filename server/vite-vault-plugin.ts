@@ -53,7 +53,10 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
     middlewares: {
       use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void;
     },
-    httpServer?: { once: (event: string, listener: () => void) => void } | null
+    httpServer?: {
+      once: (event: string, listener: () => void) => void;
+      close?: (cb?: () => void) => void;
+    } | null
   ) => {
     const sseClients = new Set<ServerResponse>();
     const watcher = chokidar.watch(libraryDir, {
@@ -146,6 +149,18 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
         body,
         vault,
         logger,
+        onShutdown: () => {
+          setTimeout(() => {
+            void watcher.close().finally(() => {
+              if (httpServer?.close) {
+                httpServer.close(() => process.exit(0));
+                setTimeout(() => process.exit(0), 300).unref();
+              } else {
+                process.exit(0);
+              }
+            });
+          }, 150);
+        },
       });
 
       if (!response) {

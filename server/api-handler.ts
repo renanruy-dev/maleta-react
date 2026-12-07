@@ -12,6 +12,7 @@ export interface ApiRequestContext {
   body?: unknown;
   vault: VaultStorage;
   logger: VaultLogger;
+  onShutdown?: () => void;
 }
 
 export interface ApiResponsePayload {
@@ -188,6 +189,24 @@ export async function handleApiRequest(
         payload.details
       );
       return { status: 200, body: { logged: true } };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/shutdown") {
+      const payload = (ctx.body ?? {}) as { confirm?: unknown };
+      if (payload.confirm !== true) {
+        return {
+          status: 400,
+          body: {
+            error: "Confirmação obrigatória (confirm: true) para encerrar o servidor.",
+          },
+        };
+      }
+      ctx.logger.info(
+        "SERVER:shutdown",
+        "Encerramento do servidor solicitado pela interface web"
+      );
+      ctx.onShutdown?.();
+      return { status: 200, body: { shuttingDown: true } };
     }
 
     return { status: 404, body: { error: `Rota não encontrada: ${pathname}` } };
