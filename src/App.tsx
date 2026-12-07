@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Camera,
   Check,
   Code2,
   Copy,
   FileTerminal,
-  FolderKanban,
   Laptop,
   Layers,
   Moon,
@@ -27,6 +27,11 @@ import type {
   SearchResultItem,
   TaxonomyStore,
 } from "./shared/types";
+import {
+  computeCatalogFacets,
+  filterAndSortCatalog,
+  type CatalogSortBy,
+} from "./lib/catalog-filters";
 import { buildInstallCommand, convertTsxToJsx } from "./lib/code-tools";
 import {
   AUTO_CAPTURE_DONE_MSG,
@@ -36,7 +41,9 @@ import {
   type CaptureResultMessage,
 } from "./lib/thumbnail";
 import { ComponentEditorModal } from "./ui/ComponentEditorModal";
+import { FilterBar } from "./ui/FilterBar";
 import { ScaledIframePreview } from "./ui/ScaledIframePreview";
+import { Sidebar, type TaxonomyKind } from "./ui/Sidebar";
 
 type ViewportSize = "desktop" | "tablet" | "mobile";
 type CodeFormat = "tsx" | "jsx";
@@ -56,7 +63,12 @@ export function App() {
   });
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
+  const [selectedStack, setSelectedStack] = useState<string | null>(null);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<CatalogSortBy>("recent");
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -240,6 +252,13 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
       if (e.key === "Escape") {
         if (deleteTarget) {
           setDeleteTarget(null);
@@ -260,27 +279,28 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [deleteTarget, editorState, showLogsModal]);
 
-  const filteredItems = useMemo(() => {
-    return items.filter(({ component }) => {
-      if (onlyFavorites && !component.meta.favorite) return false;
-      if (selectedCategory && component.meta.category !== selectedCategory) return false;
-      if (
-        selectedCollection &&
-        !component.meta.collections.includes(selectedCollection)
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [items, onlyFavorites, selectedCategory, selectedCollection]);
+  const facets = useMemo(() => computeCatalogFacets(items), [items]);
 
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const { component } of items) {
-      counts[component.meta.category] = (counts[component.meta.category] ?? 0) + 1;
-    }
-    return counts;
-  }, [items]);
+  const filteredItems = useMemo(
+    () =>
+      filterAndSortCatalog(items, {
+        onlyFavorites,
+        category: selectedCategory,
+        collection: selectedCollection,
+        stack: selectedStack,
+        tag: selectedTag,
+        sortBy,
+      }),
+    [
+      items,
+      onlyFavorites,
+      selectedCategory,
+      selectedCollection,
+      selectedStack,
+      selectedTag,
+      sortBy,
+    ]
+  );
 
   const openComponentModal = (record: ComponentRecord) => {
     setActiveComponent(record);
@@ -404,6 +424,67 @@ export function App() {
     }, 10000);
   };
 
+  const handleAddTaxonomy = async (kind: TaxonomyKind, name: string) => {
+    const res = await fetch("/api/taxonomies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "add", kind, name }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { taxonomies: TaxonomyStore };
+    setTaxonomies(data.taxonomies);
+    await fetchCatalog(query);
+  };
+
+  const handleRenameTaxonomy = async (
+    kind: TaxonomyKind,
+    from: string,
+    to: string
+  ) => {
+    const res = await fetch("/api/taxonomies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "rename", kind, from, to }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { taxonomies: TaxonomyStore };
+    setTaxonomies(data.taxonomies);
+    if (kind === "category" && selectedCategory === from) {
+      setSelectedCategory(to);
+    }
+    if (kind === "collection" && selectedCollection === from) {
+      setSelectedCollection(to);
+    }
+    await fetchCatalog(query);
+  };
+
+  const handleRemoveTaxonomy = async (kind: TaxonomyKind, name: string) => {
+    const res = await fetch("/api/taxonomies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "remove", kind, name }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { taxonomies: TaxonomyStore };
+    setTaxonomies(data.taxonomies);
+    if (kind === "category" && selectedCategory === name) {
+      setSelectedCategory(null);
+    }
+    if (kind === "collection" && selectedCollection === name) {
+      setSelectedCollection(null);
+    }
+    await fetchCatalog(query);
+  };
+
+  const resetAllFilters = () => {
+    setQuery("");
+    setOnlyFavorites(false);
+    setSelectedCategory(null);
+    setSelectedCollection(null);
+    setSelectedStack(null);
+    setSelectedTag(null);
+  };
+
   const viewportWidthClass =
     viewport === "mobile"
       ? "w-[375px]"
@@ -427,16 +508,31 @@ export function App() {
           </div>
         </div>
 
-        {/* Global Search */}
+        {/* Global Search (Ctrl+K) */}
         <div className="flex-1 max-w-xl relative">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
           <input
+            ref={searchInputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar por nome, tag, código (.tsx/.css) ou prompt..."
-            className="w-full pl-10 pr-4 py-2 text-sm rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/80 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
+            className="w-full pl-10 pr-20 py-2 text-sm rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/80 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
           />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Limpar busca"
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white/70 dark:bg-zinc-800/80 text-[10px] font-mono text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+              Ctrl+K
+            </kbd>
+          )}
         </div>
 
         {/* Top Actions (Logs, Dark/Light Switch, New Component stub) */}
@@ -483,109 +579,77 @@ export function App() {
 
       {/* Body Layout */}
       <div className="flex-1 flex">
-        {/* Left Sidebar */}
-        <aside className="w-64 shrink-0 border-r border-zinc-200 dark:border-zinc-800/80 p-4 space-y-6">
-          <div className="space-y-1">
-            <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Biblioteca
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory(null);
-                setSelectedCollection(null);
-                setOnlyFavorites(false);
-              }}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer ${
-                !selectedCategory && !selectedCollection && !onlyFavorites
-                  ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium"
-                  : "hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
-              }`}
-            >
-              <span>Todos os componentes</span>
-              <span className="text-xs opacity-70">{items.length}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setOnlyFavorites((v) => !v)}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer ${
-                onlyFavorites
-                  ? "bg-amber-500/15 text-amber-600 dark:text-amber-300 font-medium"
-                  : "hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <Star className="w-3.5 h-3.5" /> Favoritos
-              </span>
-              <span className="text-xs opacity-70">
-                {items.filter((i) => i.component.meta.favorite).length}
-              </span>
-            </button>
-          </div>
-
-          {/* Categories */}
-          <div className="space-y-1">
-            <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Categorias
-            </p>
-            {taxonomies.categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() =>
-                  setSelectedCategory((prev) => (prev === cat ? null : cat))
-                }
-                className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-sm cursor-pointer ${
-                  selectedCategory === cat
-                    ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium"
-                    : "hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
-                }`}
-              >
-                <span>{cat}</span>
-                <span className="text-xs opacity-60">{categoryCounts[cat] ?? 0}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Collections */}
-          <div className="space-y-1">
-            <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Coleções / Projetos
-            </p>
-            {taxonomies.collections.map((col) => (
-              <button
-                key={col}
-                type="button"
-                onClick={() =>
-                  setSelectedCollection((prev) => (prev === col ? null : col))
-                }
-                className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm cursor-pointer ${
-                  selectedCollection === col
-                    ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium"
-                    : "hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
-                }`}
-              >
-                <FolderKanban className="w-3.5 h-3.5 opacity-70" />
-                <span className="truncate">{col}</span>
-              </button>
-            ))}
-          </div>
-        </aside>
+        <Sidebar
+          totalCount={items.length}
+          favoritesCount={items.filter((i) => i.component.meta.favorite).length}
+          taxonomies={taxonomies}
+          categoryCounts={facets.categoryCounts}
+          collectionCounts={facets.collectionCounts}
+          stackOptions={facets.stackOptions}
+          onlyFavorites={onlyFavorites}
+          selectedCategory={selectedCategory}
+          selectedCollection={selectedCollection}
+          selectedStack={selectedStack}
+          onResetAll={resetAllFilters}
+          onToggleFavorites={() => setOnlyFavorites((v) => !v)}
+          onSelectCategory={(cat) =>
+            setSelectedCategory((prev) => (prev === cat ? null : cat))
+          }
+          onSelectCollection={(col) =>
+            setSelectedCollection((prev) => (prev === col ? null : col))
+          }
+          onSelectStack={(st) =>
+            setSelectedStack((prev) => (prev === st ? null : st))
+          }
+          onAddTaxonomy={handleAddTaxonomy}
+          onRenameTaxonomy={handleRenameTaxonomy}
+          onRemoveTaxonomy={handleRemoveTaxonomy}
+        />
 
         {/* Main Component Card Grid */}
         <main className="flex-1 p-6">
-          <div className="mb-6 flex items-baseline justify-between">
-            <div>
-              <h2 className="text-xl font-bold">
-                {selectedCategory ?? selectedCollection ?? "Todos os componentes"}
-                <span className="ml-2 text-sm font-normal text-zinc-400">
-                  {filteredItems.length}
-                </span>
-              </h2>
-            </div>
-          </div>
+          <FilterBar
+            title={
+              selectedCategory ??
+              selectedCollection ??
+              (onlyFavorites ? "Favoritos" : "Todos os componentes")
+            }
+            filteredCount={filteredItems.length}
+            query={query}
+            onlyFavorites={onlyFavorites}
+            selectedCategory={selectedCategory}
+            selectedCollection={selectedCollection}
+            selectedStack={selectedStack}
+            selectedTag={selectedTag}
+            sortBy={sortBy}
+            tagOptions={facets.tagOptions}
+            onSelectTag={(tag) =>
+              setSelectedTag((prev) => (prev === tag ? null : tag))
+            }
+            onChangeSort={setSortBy}
+            onClearCategory={() => setSelectedCategory(null)}
+            onClearCollection={() => setSelectedCollection(null)}
+            onClearStack={() => setSelectedStack(null)}
+            onClearTag={() => setSelectedTag(null)}
+            onClearFavorites={() => setOnlyFavorites(false)}
+            onClearAllFilters={resetAllFilters}
+          />
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+          {filteredItems.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center space-y-3">
+              <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300">
+                Nenhum componente encontrado para os filtros aplicados.
+              </p>
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+              >
+                Limpar filtros
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
             {filteredItems.map(({ component, matchedIn }) => {
               const { meta } = component;
               const isHovered = hoveredSlug === meta.slug;
@@ -701,6 +765,15 @@ export function App() {
                             Estático
                           </span>
                         )}
+                        {component.metaWarning && (
+                          <span
+                            title={component.metaWarning}
+                            className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30"
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            meta.json inválido
+                          </span>
+                        )}
                         {query && matchedIn.includes("code") && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
                             no código
@@ -717,7 +790,8 @@ export function App() {
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </main>
       </div>
 
@@ -743,6 +817,12 @@ export function App() {
                 {activeComponent.meta.description && (
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                     {activeComponent.meta.description}
+                  </p>
+                )}
+                {activeComponent.metaWarning && (
+                  <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30">
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>{activeComponent.metaWarning}</span>
                   </p>
                 )}
               </div>

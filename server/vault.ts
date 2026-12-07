@@ -27,6 +27,14 @@ export interface SaveComponentInput {
   files: Record<string, string>;
 }
 
+export type TaxonomyKind = "category" | "collection";
+
+export type TaxonomyUpdateInput =
+  | { action: "add"; kind: TaxonomyKind; name: string }
+  | { action: "rename"; kind: TaxonomyKind; from: string; to: string }
+  | { action: "remove"; kind: TaxonomyKind; name: string }
+  | { categories?: string[]; collections?: string[] };
+
 export interface VaultStorage {
   listComponents(): ComponentRecord[];
   getComponent(slug: string): ComponentRecord | null;
@@ -36,6 +44,7 @@ export interface VaultStorage {
   deleteComponent(slug: string): boolean;
   searchComponents(query: string): SearchResultItem[];
   getTaxonomies(): TaxonomyStore;
+  updateTaxonomies(input: TaxonomyUpdateInput): TaxonomyStore;
 }
 
 export class VaultValidationError extends Error {}
@@ -472,6 +481,148 @@ export function createVaultStorage(
     };
   }
 
+  function writeTaxonomiesFile(store: TaxonomyStore): void {
+    const taxPath = path.join(libraryDir, "_taxonomies.json");
+    const payload: TaxonomyStore = {
+      categories: normalizeStringList(store.categories).sort(),
+      collections: normalizeStringList(store.collections).sort(),
+    };
+    fs.writeFileSync(taxPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+  }
+
+  function updateValidComponentMetas(
+    mutator: (meta: ComponentMeta) => boolean
+  ): void {
+    if (!fs.existsSync(libraryDir)) return;
+    const dirs = fs
+      .readdirSync(libraryDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith("_") && !d.name.startsWith("."));
+
+    for (const dirEntry of dirs) {
+      const metaPath = path.join(libraryDir, dirEntry.name, "meta.json");
+      if (!fs.existsSync(metaPath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ComponentMeta;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        if (mutator(parsed)) {
+          parsed.updatedAt = new Date().toISOString();
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        }
+      } catch {
+        // Never overwrite corrupted meta.json files
+      }
+    }
+  }
+
+  function updateTaxonomies(input: TaxonomyUpdateInput): TaxonomyStore {
+    const current = getTaxonomies();
+
+    if ("action" in input) {
+      if (input.action === "add") {
+        const name = input.name.trim();
+        if (!name) {
+          throw new VaultValidationError("Informe um nome válido para a taxonomia.");
+        }
+        if (input.kind === "category") {
+          current.categories = normalizeStringList([...current.categories, name]);
+        } else {
+          current.collections = normalizeStringList([...current.collections, name]);
+        }
+        writeTaxonomiesFile(current);
+        logger.info("VAULT:taxonomies", `Taxonomia adicionada (${input.kind}): ${name}`);
+        return getTaxonomies();
+      }
+
+      if (input.action === "rename") {
+        const from = input.from.trim();
+        const to = input.to.trim();
+        if (!from || !to) {
+          throw new VaultValidationError(
+            "Informe os nomes atual e novo para renomear a taxonomia."
+          );
+        }
+        if (from !== to) {
+          if (input.kind === "category") {
+            current.categories = normalizeStringList(
+              current.categories.map((c) => (c === from ? to : c))
+            );
+            if (!current.categories.includes(to)) {
+              current.categories.push(to);
+            }
+            updateValidComponentMetas((meta) => {
+              if (meta.category !== from) return false;
+              meta.category = to;
+              return true;
+            });
+          } else {
+            current.collections = normalizeStringList(
+              current.collections.map((c) => (c === from ? to : c))
+            );
+            if (!current.collections.includes(to)) {
+              current.collections.push(to);
+            }
+            updateValidComponentMetas((meta) => {
+              if (!Array.isArray(meta.collections) || !meta.collections.includes(from)) {
+                return false;
+              }
+              meta.collections = normalizeStringList(
+                meta.collections.map((col) => (col === from ? to : col))
+              );
+              return true;
+            });
+          }
+          writeTaxonomiesFile(current);
+          logger.info(
+            "VAULT:taxonomies",
+            `Taxonomia renomeada (${input.kind}): ${from} -> ${to}`
+          );
+        }
+        return getTaxonomies();
+      }
+
+      if (input.action === "remove") {
+        const name = input.name.trim();
+        if (!name) {
+          throw new VaultValidationError("Informe o nome da taxonomia a remover.");
+        }
+        if (input.kind === "category") {
+          current.categories = current.categories.filter((c) => c !== name);
+          updateValidComponentMetas((meta) => {
+            if (meta.category !== name) return false;
+            meta.category = "Geral";
+            return true;
+          });
+        } else {
+          current.collections = current.collections.filter((c) => c !== name);
+          updateValidComponentMetas((meta) => {
+            if (!Array.isArray(meta.collections) || !meta.collections.includes(name)) {
+              return false;
+            }
+            meta.collections = meta.collections.filter((col) => col !== name);
+            return true;
+          });
+        }
+        writeTaxonomiesFile(current);
+        logger.info("VAULT:taxonomies", `Taxonomia removida (${input.kind}): ${name}`);
+        return getTaxonomies();
+      }
+    }
+
+    const nextStore: TaxonomyStore = {
+      categories:
+        input.categories !== undefined
+          ? normalizeStringList(input.categories)
+          : current.categories,
+      collections:
+        input.collections !== undefined
+          ? normalizeStringList(input.collections)
+          : current.collections,
+    };
+    writeTaxonomiesFile(nextStore);
+    logger.info("VAULT:taxonomies", "Arquivo _taxonomies.json atualizado");
+    return getTaxonomies();
+  }
+
   return {
     listComponents,
     getComponent: readComponentFolder,
@@ -481,5 +632,6 @@ export function createVaultStorage(
     deleteComponent,
     searchComponents,
     getTaxonomies,
+    updateTaxonomies,
   };
 }

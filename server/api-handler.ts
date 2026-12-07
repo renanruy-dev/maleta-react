@@ -1,5 +1,10 @@
 import type { VaultLogger } from "./logger";
-import { VaultValidationError, type SaveComponentInput, type VaultStorage } from "./vault";
+import {
+  VaultValidationError,
+  type SaveComponentInput,
+  type TaxonomyUpdateInput,
+  type VaultStorage,
+} from "./vault";
 
 export interface ApiRequestContext {
   method: string;
@@ -39,6 +44,25 @@ export async function handleApiRequest(
       return {
         status: 200,
         body: { items: results, taxonomies },
+      };
+    }
+
+    if (ctx.method === "GET" && pathname === "/api/taxonomies") {
+      return {
+        status: 200,
+        body: ctx.vault.getTaxonomies(),
+      };
+    }
+
+    if (ctx.method === "PUT" && pathname === "/api/taxonomies") {
+      const payload = (ctx.body ?? {}) as TaxonomyUpdateInput;
+      const taxonomies = ctx.vault.updateTaxonomies(payload);
+      return {
+        status: 200,
+        body: {
+          taxonomies,
+          items: ctx.vault.searchComponents(""),
+        },
       };
     }
 
