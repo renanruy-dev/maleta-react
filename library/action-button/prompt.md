@@ -1,0 +1,1 @@
+Crie um botão de ação moderno em React + TypeScript + Tailwind CSS com duas variantes (`primary` e `secondary`), ícone `Sparkles` do `lucide-react` e contador visual de cliques com transição suave de escala.

@@ -1,0 +1,42 @@
+# Dependencies
+/node_modules
+
+# Build & Vite cache
+/dist
+/.vite
+*.tsbuildinfo
+
+# CodeGraph local index (never version)
+/.codegraph
+.codegraph/
+
+# Operational & error logs (keep folder via .gitkeep)
+/logs/*.log
+!/logs/.gitkeep
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+auth.json
+
+# Backups, archives & local dumps
+backups/
+*.sql
+*.sqlite
+*.sqlite3
+*.dump
+*.bak
+*.backup
+*.zip
+*.tar
+*.tar.gz
+*.7z
+
+# OS / Editor
+.DS_Store
+Thumbs.db

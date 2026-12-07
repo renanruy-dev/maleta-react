@@ -1,0 +1,94 @@
+import type { VaultLogger } from "./logger";
+import type { SaveComponentInput, VaultStorage } from "./vault";
+
+export interface ApiRequestContext {
+  method: string;
+  url: string;
+  body?: unknown;
+  vault: VaultStorage;
+  logger: VaultLogger;
+}
+
+export interface ApiResponsePayload {
+  status: number;
+  body: unknown;
+}
+
+export async function handleApiRequest(
+  ctx: ApiRequestContext
+): Promise<ApiResponsePayload | null> {
+  const parsed = new URL(ctx.url, "http://localhost:5177");
+  const pathname = parsed.pathname;
+
+  if (!pathname.startsWith("/api/")) {
+    return null;
+  }
+
+  try {
+    if (ctx.method === "GET" && pathname === "/api/health") {
+      return {
+        status: 200,
+        body: { ok: true, service: "react-component-vault", port: 5177 },
+      };
+    }
+
+    if (ctx.method === "GET" && pathname === "/api/components") {
+      const q = parsed.searchParams.get("q") ?? "";
+      const results = ctx.vault.searchComponents(q);
+      const taxonomies = ctx.vault.getTaxonomies();
+      return {
+        status: 200,
+        body: { items: results, taxonomies },
+      };
+    }
+
+    const singleMatch = /^\/api\/components\/([a-z0-9-]+)$/i.exec(pathname);
+    if (singleMatch && ctx.method === "GET") {
+      const item = ctx.vault.getComponent(singleMatch[1]);
+      if (!item) {
+        return { status: 404, body: { error: "Componente não encontrado" } };
+      }
+      return { status: 200, body: item };
+    }
+
+    if (singleMatch && ctx.method === "DELETE") {
+      const removed = ctx.vault.deleteComponent(singleMatch[1]);
+      return { status: removed ? 200 : 404, body: { removed } };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/components") {
+      const payload = (ctx.body ?? {}) as SaveComponentInput;
+      if (!payload.name || !payload.files || Object.keys(payload.files).length === 0) {
+        return {
+          status: 400,
+          body: { error: "Campos obrigatórios ausentes: name e files" },
+        };
+      }
+      const saved = ctx.vault.saveComponent(payload);
+      return { status: 201, body: saved };
+    }
+
+    if (ctx.method === "GET" && pathname === "/api/logs/errors") {
+      return {
+        status: 200,
+        body: { lines: ctx.logger.readRecentErrors(50) },
+      };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/logs/client-error") {
+      const payload = (ctx.body ?? {}) as { source?: string; message?: string; details?: string };
+      ctx.logger.error(
+        payload.source || "CLIENT:sandbox",
+        payload.message || "Erro reportado pelo cliente",
+        payload.details
+      );
+      return { status: 200, body: { logged: true } };
+    }
+
+    return { status: 404, body: { error: `Rota não encontrada: ${pathname}` } };
+  } catch (err) {
+    const details = err instanceof Error ? err.stack ?? err.message : String(err);
+    ctx.logger.error("API:unhandled", `Erro em ${ctx.method} ${pathname}`, details);
+    return { status: 500, body: { error: "Erro interno no servidor local" } };
+  }
+}
