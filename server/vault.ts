@@ -31,12 +31,57 @@ export interface VaultStorage {
   listComponents(): ComponentRecord[];
   getComponent(slug: string): ComponentRecord | null;
   saveComponent(input: SaveComponentInput): ComponentRecord;
+  toggleFavorite(slug: string, favorite?: boolean): ComponentRecord | null;
   deleteComponent(slug: string): boolean;
   searchComponents(query: string): SearchResultItem[];
   getTaxonomies(): TaxonomyStore;
 }
 
+export class VaultValidationError extends Error {}
+
 const CODE_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js", ".css"]);
+const RESERVED_FILE_NAMES = new Set(["meta.json", "prompt.md", "thumbnail.webp"]);
+
+function normalizeStringList(items?: string[]): string[] {
+  if (!items) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function sanitizeInputFiles(files: Record<string, string>): Record<string, string> {
+  const safeFiles: Record<string, string> = {};
+  for (const [rawName, content] of Object.entries(files)) {
+    const safeName = path.basename(rawName).trim();
+    if (!safeName) {
+      throw new VaultValidationError("Nome de arquivo vazio não é permitido.");
+    }
+    if (RESERVED_FILE_NAMES.has(safeName.toLowerCase())) {
+      throw new VaultValidationError(
+        `O nome "${safeName}" é reservado para metadados do componente.`
+      );
+    }
+    const ext = path.extname(safeName).toLowerCase();
+    if (!CODE_EXTENSIONS.has(ext)) {
+      throw new VaultValidationError(
+        `Extensão não suportada em "${safeName}". Use .tsx, .ts, .jsx, .js, .css ou .module.css.`
+      );
+    }
+    safeFiles[safeName] = typeof content === "string" ? content : String(content ?? "");
+  }
+
+  if (Object.keys(safeFiles).length === 0) {
+    throw new VaultValidationError("O componente precisa ter pelo menos um arquivo de código.");
+  }
+
+  return safeFiles;
+}
 
 export function slugify(value: string): string {
   return value
@@ -193,38 +238,79 @@ export function createVaultStorage(
   }
 
   function saveComponent(input: SaveComponentInput): ComponentRecord {
-    const isUpdate = Boolean(input.slug && fs.existsSync(path.join(libraryDir, input.slug)));
+    const safeFiles = sanitizeInputFiles(input.files);
+    const requestedSlug = input.slug ? path.basename(input.slug).trim() : undefined;
+    const isUpdate = Boolean(
+      requestedSlug && fs.existsSync(path.join(libraryDir, requestedSlug))
+    );
     const slug = isUpdate
-      ? (input.slug as string)
-      : resolveUniqueSlug(slugify(input.slug ?? input.name));
+      ? (requestedSlug as string)
+      : resolveUniqueSlug(slugify(requestedSlug || input.name));
 
     const dir = path.join(libraryDir, slug);
     fs.mkdirSync(dir, { recursive: true });
 
     const existing = isUpdate ? readComponentFolder(slug) : null;
     const nowIso = new Date().toISOString();
-    const analysis = analyzeComponentFiles(input.files);
+    const analysis = analyzeComponentFiles(safeFiles);
 
-    for (const [fileName, content] of Object.entries(input.files)) {
-      const safeName = path.basename(fileName);
+    for (const [safeName, content] of Object.entries(safeFiles)) {
       fs.writeFileSync(path.join(dir, safeName), content, "utf-8");
+    }
+
+    if (isUpdate) {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (RESERVED_FILE_NAMES.has(entry.name.toLowerCase())) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (CODE_EXTENSIONS.has(ext) && !(entry.name in safeFiles)) {
+          fs.unlinkSync(path.join(dir, entry.name));
+        }
+      }
     }
 
     const promptText = input.prompt ?? existing?.prompt ?? "";
     fs.writeFileSync(path.join(dir, "prompt.md"), promptText, "utf-8");
+
+    const resolvedEntryFile =
+      input.entryFile && input.entryFile in safeFiles
+        ? input.entryFile
+        : existing?.meta.entryFile && existing.meta.entryFile in safeFiles
+          ? existing.meta.entryFile
+          : detectEntryFile(safeFiles);
+
+    let resolvedPreviewFile: string | undefined;
+    if (input.previewFile && input.previewFile in safeFiles) {
+      resolvedPreviewFile = input.previewFile;
+    } else if ("Preview.tsx" in safeFiles) {
+      resolvedPreviewFile = "Preview.tsx";
+    } else if ("Preview.jsx" in safeFiles) {
+      resolvedPreviewFile = "Preview.jsx";
+    } else if (
+      input.previewFile === undefined &&
+      existing?.meta.previewFile &&
+      existing.meta.previewFile in safeFiles
+    ) {
+      resolvedPreviewFile = existing.meta.previewFile;
+    }
 
     const meta: ComponentMeta = {
       slug,
       name: input.name.trim() || humanizeSlug(slug),
       description: input.description ?? existing?.meta.description ?? "",
       category: input.category?.trim() || existing?.meta.category || "Geral",
-      tags: input.tags ?? existing?.meta.tags ?? [],
-      collections: input.collections ?? existing?.meta.collections ?? [],
+      tags:
+        input.tags !== undefined
+          ? normalizeStringList(input.tags)
+          : existing?.meta.tags ?? [],
+      collections:
+        input.collections !== undefined
+          ? normalizeStringList(input.collections)
+          : existing?.meta.collections ?? [],
       favorite: input.favorite ?? existing?.meta.favorite ?? false,
-      entryFile: input.entryFile ?? existing?.meta.entryFile ?? detectEntryFile(input.files),
-      previewFile:
-        input.previewFile ??
-        ("Preview.tsx" in input.files ? "Preview.tsx" : existing?.meta.previewFile),
+      entryFile: resolvedEntryFile,
+      previewFile: resolvedPreviewFile,
       staticHoverOnly: input.staticHoverOnly ?? existing?.meta.staticHoverOnly ?? false,
       defaultPreviewBg: input.defaultPreviewBg ?? existing?.meta.defaultPreviewBg ?? "dark",
       defaultProps: input.defaultProps ?? existing?.meta.defaultProps ?? {},
@@ -238,6 +324,32 @@ export function createVaultStorage(
     logger.info("VAULT:save", `Componente salvo: ${slug}`);
 
     return readComponentFolder(slug) as ComponentRecord;
+  }
+
+  function toggleFavorite(slug: string, favorite?: boolean): ComponentRecord | null {
+    const safeSlug = path.basename(slug);
+    const existing = readComponentFolder(safeSlug);
+    if (!existing) return null;
+
+    const nextFavorite =
+      typeof favorite === "boolean" ? favorite : !existing.meta.favorite;
+    const updatedMeta: ComponentMeta = {
+      ...existing.meta,
+      favorite: nextFavorite,
+      updatedAt: new Date().toISOString(),
+    };
+
+    fs.writeFileSync(
+      path.join(libraryDir, safeSlug, "meta.json"),
+      JSON.stringify(updatedMeta, null, 2) + "\n",
+      "utf-8"
+    );
+    logger.info(
+      "VAULT:favorite",
+      `Favorito atualizado em ${safeSlug}: ${nextFavorite ? "sim" : "nao"}`
+    );
+
+    return readComponentFolder(safeSlug);
   }
 
   function deleteComponent(slug: string): boolean {
@@ -321,6 +433,7 @@ export function createVaultStorage(
     listComponents,
     getComponent: readComponentFolder,
     saveComponent,
+    toggleFavorite,
     deleteComponent,
     searchComponents,
     getTaxonomies,

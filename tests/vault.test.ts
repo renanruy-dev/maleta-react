@@ -116,4 +116,71 @@ describe("Vault File-System Storage", () => {
     expect(byPrompt).toHaveLength(1);
     expect(byPrompt[0].matchedIn).toContain("prompt");
   });
+
+  it("removes orphaned auxiliary files and clears previewFile on multi-file edit", () => {
+    const logger = createLogger(logsDir);
+    const vault = createVaultStorage(libraryDir, logger);
+
+    vault.saveComponent({
+      name: "Multi Card",
+      category: "Cards",
+      prompt: "Prompt original",
+      files: {
+        "Component.tsx": `export default function MultiCard() { return <div />; }`,
+        "Preview.tsx": `import Component from "./Component"; export default function Preview() { return <Component />; }`,
+        "extra.css": `.card { color: red; }`,
+      },
+    });
+
+    const slugDir = path.join(libraryDir, "multi-card");
+    expect(fs.existsSync(path.join(slugDir, "extra.css"))).toBe(true);
+    expect(fs.existsSync(path.join(slugDir, "Preview.tsx"))).toBe(true);
+
+    const updated = vault.saveComponent({
+      slug: "multi-card",
+      name: "Multi Card Updated",
+      category: "Cards",
+      entryFile: "Main.tsx",
+      previewFile: "",
+      prompt: "Prompt atualizado",
+      files: {
+        "Main.tsx": `export default function MultiCardUpdated() { return <section />; }`,
+      },
+    });
+
+    expect(updated.meta.entryFile).toBe("Main.tsx");
+    expect(updated.meta.previewFile).toBeUndefined();
+    expect(Object.keys(updated.files)).toEqual(["Main.tsx"]);
+    expect(fs.existsSync(path.join(slugDir, "Component.tsx"))).toBe(false);
+    expect(fs.existsSync(path.join(slugDir, "Preview.tsx"))).toBe(false);
+    expect(fs.existsSync(path.join(slugDir, "extra.css"))).toBe(false);
+    expect(fs.existsSync(path.join(slugDir, "meta.json"))).toBe(true);
+    expect(fs.existsSync(path.join(slugDir, "prompt.md"))).toBe(true);
+  });
+
+  it("toggles favorite state without altering code files and deletes component folder", () => {
+    const logger = createLogger(logsDir);
+    const vault = createVaultStorage(libraryDir, logger);
+
+    vault.saveComponent({
+      name: "Fav Box",
+      category: "Cards",
+      favorite: false,
+      files: {
+        "Component.tsx": `export default function FavBox() { return <div>Fav</div>; }`,
+      },
+    });
+
+    const toggledOn = vault.toggleFavorite("fav-box");
+    expect(toggledOn?.meta.favorite).toBe(true);
+    expect(toggledOn?.files["Component.tsx"]).toContain("Fav");
+
+    const toggledOff = vault.toggleFavorite("fav-box", false);
+    expect(toggledOff?.meta.favorite).toBe(false);
+
+    expect(vault.toggleFavorite("missing-slug")).toBeNull();
+    expect(vault.deleteComponent("fav-box")).toBe(true);
+    expect(vault.deleteComponent("fav-box")).toBe(false);
+    expect(fs.existsSync(path.join(libraryDir, "fav-box"))).toBe(false);
+  });
 });

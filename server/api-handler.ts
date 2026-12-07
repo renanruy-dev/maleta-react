@@ -1,5 +1,5 @@
 import type { VaultLogger } from "./logger";
-import type { SaveComponentInput, VaultStorage } from "./vault";
+import { VaultValidationError, type SaveComponentInput, type VaultStorage } from "./vault";
 
 export interface ApiRequestContext {
   method: string;
@@ -51,6 +51,36 @@ export async function handleApiRequest(
       return { status: 200, body: item };
     }
 
+    if (singleMatch && ctx.method === "PUT") {
+      const slug = singleMatch[1];
+      const existing = ctx.vault.getComponent(slug);
+      if (!existing) {
+        return { status: 404, body: { error: "Componente não encontrado" } };
+      }
+      const payload = (ctx.body ?? {}) as SaveComponentInput;
+      if (!payload.name?.trim() || !payload.files || Object.keys(payload.files).length === 0) {
+        return {
+          status: 400,
+          body: { error: "Campos obrigatórios ausentes: name e files" },
+        };
+      }
+      const saved = ctx.vault.saveComponent({ ...payload, slug });
+      return { status: 200, body: saved };
+    }
+
+    const favoriteMatch = /^\/api\/components\/([a-z0-9-]+)\/favorite$/i.exec(pathname);
+    if ((favoriteMatch || singleMatch) && ctx.method === "PATCH") {
+      const slug = (favoriteMatch ?? singleMatch)![1];
+      const payload = (ctx.body ?? {}) as { favorite?: unknown };
+      const favorite =
+        typeof payload.favorite === "boolean" ? payload.favorite : undefined;
+      const updated = ctx.vault.toggleFavorite(slug, favorite);
+      if (!updated) {
+        return { status: 404, body: { error: "Componente não encontrado" } };
+      }
+      return { status: 200, body: updated };
+    }
+
     if (singleMatch && ctx.method === "DELETE") {
       const removed = ctx.vault.deleteComponent(singleMatch[1]);
       return { status: removed ? 200 : 404, body: { removed } };
@@ -58,7 +88,7 @@ export async function handleApiRequest(
 
     if (ctx.method === "POST" && pathname === "/api/components") {
       const payload = (ctx.body ?? {}) as SaveComponentInput;
-      if (!payload.name || !payload.files || Object.keys(payload.files).length === 0) {
+      if (!payload.name?.trim() || !payload.files || Object.keys(payload.files).length === 0) {
         return {
           status: 400,
           body: { error: "Campos obrigatórios ausentes: name e files" },
@@ -87,6 +117,9 @@ export async function handleApiRequest(
 
     return { status: 404, body: { error: `Rota não encontrada: ${pathname}` } };
   } catch (err) {
+    if (err instanceof VaultValidationError) {
+      return { status: 400, body: { error: err.message } };
+    }
     const details = err instanceof Error ? err.stack ?? err.message : String(err);
     ctx.logger.error("API:unhandled", `Erro em ${ctx.method} ${pathname}`, details);
     return { status: 500, body: { error: "Erro interno no servidor local" } };

@@ -93,7 +93,7 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
       }
 
       let body: unknown;
-      if (req.method === "POST" || req.method === "PUT") {
+      if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
         try {
           body = await readJsonBody(req);
         } catch (err) {

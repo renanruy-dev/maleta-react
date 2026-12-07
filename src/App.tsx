@@ -17,6 +17,7 @@ import {
   Star,
   Sun,
   Tablet,
+  Trash2,
   X,
 } from "lucide-react";
 import type {
@@ -26,6 +27,7 @@ import type {
   TaxonomyStore,
 } from "./shared/types";
 import { buildInstallCommand, convertTsxToJsx } from "./lib/code-tools";
+import { ComponentEditorModal } from "./ui/ComponentEditorModal";
 import { ScaledIframePreview } from "./ui/ScaledIframePreview";
 
 type ViewportSize = "desktop" | "tablet" | "mobile";
@@ -62,6 +64,12 @@ export function App() {
 
   const [showLogsModal, setShowLogsModal] = useState(false);
   const [errorLogs, setErrorLogs] = useState<string[]>([]);
+  const [editorState, setEditorState] = useState<{
+    mode: "create" | "edit";
+    component?: ComponentRecord;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ComponentRecord | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -77,6 +85,13 @@ export function App() {
     };
     setItems(data.items);
     setTaxonomies(data.taxonomies);
+    setActiveComponent((prev) => {
+      if (!prev) return null;
+      const updated = data.items.find(
+        (item) => item.component.meta.slug === prev.meta.slug
+      );
+      return updated ? updated.component : null;
+    });
   }, []);
 
   useEffect(() => {
@@ -94,13 +109,24 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (deleteTarget) {
+          setDeleteTarget(null);
+          return;
+        }
+        if (editorState) {
+          setEditorState(null);
+          return;
+        }
+        if (showLogsModal) {
+          setShowLogsModal(false);
+          return;
+        }
         setActiveComponent(null);
-        setShowLogsModal(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [deleteTarget, editorState, showLogsModal]);
 
   const filteredItems = useMemo(() => {
     return items.filter(({ component }) => {
@@ -174,6 +200,55 @@ export function App() {
     setShowLogsModal(true);
   };
 
+  const toggleFavorite = async (slug: string) => {
+    const res = await fetch(`/api/components/${encodeURIComponent(slug)}/favorite`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) return;
+    const updated = (await res.json()) as ComponentRecord;
+    setItems((prev) =>
+      prev.map((item) =>
+        item.component.meta.slug === slug ? { ...item, component: updated } : item
+      )
+    );
+    setActiveComponent((prev) =>
+      prev && prev.meta.slug === slug ? updated : prev
+    );
+  };
+
+  const confirmDeleteComponent = async () => {
+    if (!deleteTarget) return;
+    const slug = deleteTarget.meta.slug;
+    setIsDeleting(true);
+    try {
+      const res = await fetch(`/api/components/${encodeURIComponent(slug)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) return;
+      setDeleteTarget(null);
+      setActiveComponent((prev) => (prev?.meta.slug === slug ? null : prev));
+      await fetchCatalog(query);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleEditorSaved = async (saved: ComponentRecord) => {
+    setEditorState(null);
+    await fetchCatalog(query);
+    setActiveComponent((prev) => {
+      if (!prev || prev.meta.slug !== saved.meta.slug) return prev;
+      return saved;
+    });
+    setSelectedFile((prevFile) =>
+      prevFile in saved.files ? prevFile : saved.meta.entryFile
+    );
+    setPreviewBg(saved.meta.defaultPreviewBg);
+    setIframeKey((k) => k + 1);
+  };
+
   const viewportWidthClass =
     viewport === "mobile"
       ? "w-[375px]"
@@ -242,7 +317,7 @@ export function App() {
 
           <button
             type="button"
-            title="Fluxo completo de criação será expandido na próxima etapa sobre esta base"
+            onClick={() => setEditorState({ mode: "create" })}
             className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -400,7 +475,11 @@ export function App() {
                         <button
                           type="button"
                           title="Editar componente direto sem abrir preview"
-                          onClick={() => openComponentModal(component)}
+                          aria-label={`Editar ${meta.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditorState({ mode: "edit", component });
+                          }}
                           className="p-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -418,12 +497,35 @@ export function App() {
 
                   {/* Card Footer */}
                   <div className="p-4 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
                         <h3 className="text-sm font-semibold truncate">{meta.name}</h3>
-                        {meta.favorite && (
-                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
-                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void toggleFavorite(meta.slug);
+                          }}
+                          aria-label={
+                            meta.favorite
+                              ? `Remover ${meta.name} dos favoritos`
+                              : `Favoritar ${meta.name}`
+                          }
+                          title={
+                            meta.favorite
+                              ? "Remover dos favoritos"
+                              : "Adicionar aos favoritos"
+                          }
+                          className="p-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
+                        >
+                          <Star
+                            className={`w-4 h-4 transition-colors ${
+                              meta.favorite
+                                ? "text-amber-400 fill-amber-400"
+                                : "text-zinc-400 hover:text-amber-400"
+                            }`}
+                          />
+                        </button>
                       </div>
                       <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                         <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
@@ -437,6 +539,11 @@ export function App() {
                             {st}
                           </span>
                         ))}
+                        {meta.staticHoverOnly && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-500 dark:text-zinc-400">
+                            Estático
+                          </span>
+                        )}
                         {query && matchedIn.includes("code") && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
                             no código
@@ -468,9 +575,9 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2.5">
+            <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2.5 flex-wrap">
                   <h2 className="text-lg font-bold">{activeComponent.meta.name}</h2>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-500 dark:text-indigo-300">
                     {activeComponent.meta.category}
@@ -482,13 +589,50 @@ export function App() {
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveComponent(null)}
-                className="p-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void toggleFavorite(activeComponent.meta.slug)}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    activeComponent.meta.favorite
+                      ? "border-amber-500/40 bg-amber-500/15 text-amber-500 dark:text-amber-300"
+                      : "border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+                  }`}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      activeComponent.meta.favorite ? "fill-amber-400 text-amber-400" : ""
+                    }`}
+                  />
+                  <span>{activeComponent.meta.favorite ? "Favorito" : "Favoritar"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditorState({ mode: "edit", component: activeComponent })
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Editar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(activeComponent)}
+                  className="px-3 py-1.5 rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveComponent(null)}
+                  aria-label="Fechar modal"
+                  className="p-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Interactive Preview Stage Toolbar */}
@@ -791,6 +935,64 @@ export function App() {
                 ? errorLogs.join("\n")
                 : "Nenhum erro registrado até o momento."}
             </pre>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Multi-File Component Modal */}
+      {editorState && (
+        <ComponentEditorModal
+          mode={editorState.mode}
+          initialComponent={editorState.component}
+          availableCategories={taxonomies.categories}
+          availableCollections={taxonomies.collections}
+          onClose={() => setEditorState(null)}
+          onSaved={(saved) => void handleEditorSaved(saved)}
+        />
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-6"
+          onClick={() => setDeleteTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-red-500 flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Excluir Componente
+              </h3>
+              <p className="text-sm text-zinc-600 dark:text-zinc-300">
+                Tem certeza que deseja excluir{" "}
+                <strong>{deleteTarget.meta.name}</strong>? Todos os arquivos em{" "}
+                <code className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-xs">
+                  library/{deleteTarget.meta.slug}/
+                </code>{" "}
+                serão removidos permanentemente do disco.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-medium border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => void confirmDeleteComponent()}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white cursor-pointer"
+              >
+                {isDeleting ? "Excluindo..." : "Confirmar Exclusão"}
+              </button>
+            </div>
           </div>
         </div>
       )}
