@@ -1,0 +1,1 @@
+Crie uma seção Hero SaaS responsiva em duas colunas (`grid-cols-[1.2fr_0.8fr]`) usando Framer Motion, Lucide Icons e `@/lib/utils` (`cn`), com gradiente ciano/fúcsia/âmbar e alternância animada entre abas.

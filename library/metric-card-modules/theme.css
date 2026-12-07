@@ -1,0 +1,17 @@
+:root {
+  --metric-surface: #ffffff;
+  --metric-border: #e4e4e7;
+  --metric-title: #18181b;
+  --metric-muted: #52525b;
+  --metric-accent: #0f766e;
+  --metric-accent-soft: rgba(15, 118, 110, 0.12);
+}
+
+html.dark {
+  --metric-surface: #111827;
+  --metric-border: rgba(148, 163, 184, 0.25);
+  --metric-title: #f8fafc;
+  --metric-muted: #94a3b8;
+  --metric-accent: #2dd4bf;
+  --metric-accent-soft: rgba(45, 212, 191, 0.14);
+}

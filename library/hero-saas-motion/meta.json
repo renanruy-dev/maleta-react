@@ -1,0 +1,32 @@
+{
+  "slug": "hero-saas-motion",
+  "name": "Hero SaaS Motion",
+  "description": "Hero em duas colunas com classes Tailwind JIT dinâmicas, Framer Motion e utilitário cn().",
+  "category": "Hero",
+  "tags": [
+    "hero",
+    "framer-motion",
+    "tailwind",
+    "desktop"
+  ],
+  "collections": [
+    "Base Design System"
+  ],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "previewFile": "Preview.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {
+    "badge": "Arquitetura v2.4 disponível"
+  },
+  "dependencies": [
+    "framer-motion",
+    "lucide-react"
+  ],
+  "styling": [
+    "tailwind"
+  ],
+  "createdAt": "2026-12-07T14:30:00.000Z",
+  "updatedAt": "2026-12-07T15:05:02.202Z"
+}

@@ -1,0 +1,27 @@
+{
+  "slug": "metric-card-modules",
+  "name": "Metric Card CSS Modules",
+  "description": "Cartão de métricas multi-arquivo usando apenas CSS Modules, CSS puro, custom hook, dados locais e subcomponente.",
+  "category": "Cards",
+  "tags": [
+    "css-modules",
+    "multi-arquivo",
+    "metricas"
+  ],
+  "collections": [
+    "Base Design System"
+  ],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "previewFile": "Preview.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [],
+  "styling": [
+    "css",
+    "css-modules"
+  ],
+  "createdAt": "2026-12-07T14:30:00.000Z",
+  "updatedAt": "2026-12-07T15:05:04.798Z"
+}

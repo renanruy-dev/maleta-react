@@ -26,6 +26,7 @@ import type {
   TaxonomyStore,
 } from "./shared/types";
 import { buildInstallCommand, convertTsxToJsx } from "./lib/code-tools";
+import { ScaledIframePreview } from "./ui/ScaledIframePreview";
 
 type ViewportSize = "desktop" | "tablet" | "mobile";
 type CodeFormat = "tsx" | "jsx";
@@ -374,10 +375,9 @@ export function App() {
                   {/* Card Preview Box */}
                   <div className="aspect-[16/10] bg-zinc-100 dark:bg-zinc-950 relative overflow-hidden flex items-center justify-center">
                     {showLiveAutoDemo ? (
-                      <iframe
+                      <ScaledIframePreview
                         title={`AutoDemo ${meta.name}`}
                         src={`/sandbox/${meta.slug}?mode=autodemo&bg=${meta.defaultPreviewBg}`}
-                        className="w-full h-full border-0 pointer-events-none"
                       />
                     ) : component.hasThumbnail ? (
                       <img

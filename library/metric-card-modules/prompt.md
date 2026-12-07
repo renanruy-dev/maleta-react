@@ -1,0 +1,1 @@
+Crie um cartão de métricas multi-arquivo sem Tailwind, separando `./data.ts`, `./useAnimatedCounter.ts`, `./MetricBadge.tsx`, `./Card.module.css` e `./theme.css` com suporte automático a claro/escuro via `html.dark`.
