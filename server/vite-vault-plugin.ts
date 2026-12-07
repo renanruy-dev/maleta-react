@@ -7,6 +7,26 @@ import { createLogger } from "./logger";
 import { createVaultStorage } from "./vault";
 import { handleApiRequest } from "./api-handler";
 
+const MAX_RAW_BODY_BYTES = 6 * 1024 * 1024;
+
+function readRawBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_RAW_BODY_BYTES) {
+        reject(new Error("Corpo da requisição excede 6MB"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -94,13 +114,29 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
 
       let body: unknown;
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
-        try {
-          body = await readJsonBody(req);
-        } catch (err) {
-          logger.error("API:body", "JSON invalido na requisicao", String(err));
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Corpo JSON inválido" }));
-          return;
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        if (
+          req.method === "POST" &&
+          (contentType.startsWith("image/") ||
+            contentType.startsWith("application/octet-stream"))
+        ) {
+          try {
+            body = await readRawBody(req);
+          } catch (err) {
+            logger.error("API:body", "Erro ao ler binario da requisicao", String(err));
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Corpo binário inválido" }));
+            return;
+          }
+        } else {
+          try {
+            body = await readJsonBody(req);
+          } catch (err) {
+            logger.error("API:body", "JSON invalido na requisicao", String(err));
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Corpo JSON inválido" }));
+            return;
+          }
         }
       }
 

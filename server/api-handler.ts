@@ -42,6 +42,57 @@ export async function handleApiRequest(
       };
     }
 
+    const thumbnailMatch = /^\/api\/components\/([a-z0-9-]+)\/thumbnail$/i.exec(pathname);
+    if (thumbnailMatch && ctx.method === "POST") {
+      const slug = thumbnailMatch[1];
+      let webpBuffer: Buffer | null = null;
+
+      if (Buffer.isBuffer(ctx.body)) {
+        webpBuffer = ctx.body;
+      } else if (ctx.body && typeof ctx.body === "object") {
+        const payload = ctx.body as {
+          image?: unknown;
+          dataUrl?: unknown;
+          base64?: unknown;
+        };
+        const raw =
+          typeof payload.image === "string"
+            ? payload.image
+            : typeof payload.dataUrl === "string"
+              ? payload.dataUrl
+              : typeof payload.base64 === "string"
+                ? payload.base64
+                : "";
+        if (raw.trim()) {
+          const cleaned = raw.trim().replace(/^data:image\/webp;base64,/i, "");
+          webpBuffer = Buffer.from(cleaned, "base64");
+        }
+      }
+
+      if (!webpBuffer || webpBuffer.length === 0) {
+        return {
+          status: 400,
+          body: { error: "Imagem WebP ausente no corpo da requisição" },
+        };
+      }
+
+      const updated = ctx.vault.saveThumbnail(slug, webpBuffer);
+      if (!updated) {
+        return { status: 404, body: { error: "Componente não encontrado" } };
+      }
+
+      return {
+        status: 200,
+        body: {
+          saved: true,
+          slug: updated.meta.slug,
+          hasThumbnail: updated.hasThumbnail,
+          updatedAt: updated.meta.updatedAt,
+          component: updated,
+        },
+      };
+    }
+
     const singleMatch = /^\/api\/components\/([a-z0-9-]+)$/i.exec(pathname);
     if (singleMatch && ctx.method === "GET") {
       const item = ctx.vault.getComponent(singleMatch[1]);

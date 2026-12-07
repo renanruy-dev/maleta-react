@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Camera,
   Check,
   Code2,
   Copy,
@@ -27,6 +28,13 @@ import type {
   TaxonomyStore,
 } from "./shared/types";
 import { buildInstallCommand, convertTsxToJsx } from "./lib/code-tools";
+import {
+  AUTO_CAPTURE_DONE_MSG,
+  CAPTURE_REQUEST_MSG,
+  CAPTURE_RESULT_MSG,
+  type AutoCaptureDoneMessage,
+  type CaptureResultMessage,
+} from "./lib/thumbnail";
 import { ComponentEditorModal } from "./ui/ComponentEditorModal";
 import { ScaledIframePreview } from "./ui/ScaledIframePreview";
 
@@ -71,6 +79,25 @@ export function App() {
   const [deleteTarget, setDeleteTarget] = useState<ComponentRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  const modalIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [captureQueue, setCaptureQueue] = useState<
+    Array<{ slug: string; bg: PreviewBackground; nonce: number }>
+  >([]);
+  const attemptedAutoThumbRef = useRef<Set<string>>(new Set());
+  const pendingManualCaptureIdRef = useRef<string | null>(null);
+  const [captureStatus, setCaptureStatus] = useState<"idle" | "capturing" | "saved">("idle");
+
+  const enqueueThumbnailCapture = useCallback(
+    (slug: string, bg: PreviewBackground) => {
+      attemptedAutoThumbRef.current.add(slug);
+      setCaptureQueue((prev) => {
+        if (prev.some((job) => job.slug === slug)) return prev;
+        return [...prev, { slug, bg, nonce: Date.now() }];
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("vault-theme", theme);
@@ -92,7 +119,16 @@ export function App() {
       );
       return updated ? updated.component : null;
     });
-  }, []);
+
+    for (const { component } of data.items) {
+      if (
+        !component.hasThumbnail &&
+        !attemptedAutoThumbRef.current.has(component.meta.slug)
+      ) {
+        enqueueThumbnailCapture(component.meta.slug, component.meta.defaultPreviewBg);
+      }
+    }
+  }, [enqueueThumbnailCapture]);
 
   useEffect(() => {
     fetchCatalog(query);
@@ -105,6 +141,102 @@ export function App() {
     };
     return () => source.close();
   }, [query, fetchCatalog]);
+
+  // Listen for automatic and manual thumbnail capture results from same-origin sandbox iframes
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as
+        | AutoCaptureDoneMessage
+        | CaptureResultMessage
+        | null;
+      if (!data || typeof data !== "object") return;
+
+      if (data.type === AUTO_CAPTURE_DONE_MSG) {
+        setCaptureQueue((prev) => prev.filter((job, idx) => !(idx === 0 && job.slug === data.slug)));
+        if (data.ok) {
+          setItems((prev) =>
+            prev.map((item) =>
+              item.component.meta.slug === data.slug
+                ? {
+                    ...item,
+                    component: {
+                      ...item.component,
+                      hasThumbnail: true,
+                      meta: {
+                        ...item.component.meta,
+                        updatedAt: data.updatedAt ?? item.component.meta.updatedAt,
+                      },
+                    },
+                  }
+                : item
+            )
+          );
+          void fetchCatalog(query);
+        }
+        return;
+      }
+
+      if (
+        data.type === CAPTURE_RESULT_MSG &&
+        pendingManualCaptureIdRef.current === data.requestId
+      ) {
+        pendingManualCaptureIdRef.current = null;
+        if (data.ok) {
+          const nextUpdatedAt = data.updatedAt;
+          setItems((prev) =>
+            prev.map((item) =>
+              item.component.meta.slug === data.slug
+                ? {
+                    ...item,
+                    component: {
+                      ...item.component,
+                      hasThumbnail: true,
+                      meta: {
+                        ...item.component.meta,
+                        updatedAt: nextUpdatedAt ?? item.component.meta.updatedAt,
+                      },
+                    },
+                  }
+                : item
+            )
+          );
+          setActiveComponent((prev) =>
+            prev && prev.meta.slug === data.slug
+              ? {
+                  ...prev,
+                  hasThumbnail: true,
+                  meta: {
+                    ...prev.meta,
+                    updatedAt: nextUpdatedAt ?? prev.meta.updatedAt,
+                  },
+                }
+              : prev
+          );
+          setCaptureStatus("saved");
+          window.setTimeout(() => setCaptureStatus("idle"), 2000);
+          void fetchCatalog(query);
+        } else {
+          setCaptureStatus("idle");
+        }
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [fetchCatalog, query]);
+
+  // Safety timeout for background auto-capture queue so a broken iframe never stalls subsequent captures
+  const activeCaptureJob = captureQueue[0] ?? null;
+  useEffect(() => {
+    if (!activeCaptureJob) return;
+    const timer = window.setTimeout(() => {
+      setCaptureQueue((prev) =>
+        prev.filter((job) => job.nonce !== activeCaptureJob.nonce)
+      );
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [activeCaptureJob]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -238,6 +370,7 @@ export function App() {
   const handleEditorSaved = async (saved: ComponentRecord) => {
     setEditorState(null);
     await fetchCatalog(query);
+    enqueueThumbnailCapture(saved.meta.slug, saved.meta.defaultPreviewBg);
     setActiveComponent((prev) => {
       if (!prev || prev.meta.slug !== saved.meta.slug) return prev;
       return saved;
@@ -247,6 +380,28 @@ export function App() {
     );
     setPreviewBg(saved.meta.defaultPreviewBg);
     setIframeKey((k) => k + 1);
+  };
+
+  const handleCaptureModalThumbnail = () => {
+    if (!activeComponent || captureStatus === "capturing") return;
+    const targetWindow = modalIframeRef.current?.contentWindow;
+    if (!targetWindow) return;
+
+    const requestId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    pendingManualCaptureIdRef.current = requestId;
+    setCaptureStatus("capturing");
+
+    targetWindow.postMessage(
+      { type: CAPTURE_REQUEST_MSG, requestId },
+      window.location.origin
+    );
+
+    window.setTimeout(() => {
+      if (pendingManualCaptureIdRef.current === requestId) {
+        pendingManualCaptureIdRef.current = null;
+        setCaptureStatus("idle");
+      }
+    }, 10000);
   };
 
   const viewportWidthClass =
@@ -456,7 +611,7 @@ export function App() {
                       />
                     ) : component.hasThumbnail ? (
                       <img
-                        src={`/api/thumbnails/${meta.slug}`}
+                        src={`/api/thumbnails/${meta.slug}?v=${encodeURIComponent(meta.updatedAt)}`}
                         alt={meta.name}
                         className="w-full h-full object-cover"
                       />
@@ -464,7 +619,9 @@ export function App() {
                       <div className="text-center p-4">
                         <Sparkles className="w-6 h-6 mx-auto mb-2 text-indigo-400 opacity-80" />
                         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                          Passe o mouse para ver o Auto-Demo
+                          {activeCaptureJob?.slug === meta.slug
+                            ? "Gerando capa..."
+                            : "Passe o mouse para ver o Auto-Demo"}
                         </p>
                       </div>
                     )}
@@ -709,6 +866,32 @@ export function App() {
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
+
+                <button
+                  type="button"
+                  onClick={handleCaptureModalThumbnail}
+                  disabled={captureStatus === "capturing"}
+                  title="Fotografar o palco visível atual como capa do card"
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    captureStatus === "saved"
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-500 dark:text-emerald-300"
+                      : "border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  } disabled:opacity-60`}
+                >
+                  {captureStatus === "saved" ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Capa salva!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>
+                        {captureStatus === "capturing" ? "Capturando..." : "Capturar Capa"}
+                      </span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
 
@@ -718,6 +901,7 @@ export function App() {
                 className={`${viewportWidthClass} h-64 rounded-xl overflow-hidden border border-zinc-300 dark:border-zinc-800 transition-all duration-200`}
               >
                 <iframe
+                  ref={modalIframeRef}
                   key={`${activeComponent.meta.slug}-${previewBg}-${iframeKey}`}
                   title={`Preview ${activeComponent.meta.name}`}
                   src={`/sandbox/${activeComponent.meta.slug}?mode=interactive&bg=${previewBg}`}
@@ -995,6 +1179,18 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Hidden Background Thumbnail Capture Iframe (max 1 at a time) */}
+      {activeCaptureJob && (
+        <iframe
+          key={`${activeCaptureJob.slug}-${activeCaptureJob.nonce}`}
+          title={`Thumbnail Capture ${activeCaptureJob.slug}`}
+          src={`/sandbox/${activeCaptureJob.slug}?mode=capture&bg=${activeCaptureJob.bg}&t=${activeCaptureJob.nonce}`}
+          aria-hidden="true"
+          tabIndex={-1}
+          className="fixed -left-[9999px] top-0 w-[1280px] h-[800px] opacity-0 pointer-events-none border-0"
+        />
       )}
     </div>
   );

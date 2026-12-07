@@ -31,6 +31,7 @@ export interface VaultStorage {
   listComponents(): ComponentRecord[];
   getComponent(slug: string): ComponentRecord | null;
   saveComponent(input: SaveComponentInput): ComponentRecord;
+  saveThumbnail(slug: string, webpBuffer: Buffer): ComponentRecord | null;
   toggleFavorite(slug: string, favorite?: boolean): ComponentRecord | null;
   deleteComponent(slug: string): boolean;
   searchComponents(query: string): SearchResultItem[];
@@ -352,6 +353,48 @@ export function createVaultStorage(
     return readComponentFolder(safeSlug);
   }
 
+  function saveThumbnail(slug: string, webpBuffer: Buffer): ComponentRecord | null {
+    const safeSlug = path.basename(slug);
+    const dir = path.join(libraryDir, safeSlug);
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+      return null;
+    }
+
+    const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
+    if (webpBuffer.length > MAX_THUMBNAIL_BYTES) {
+      throw new VaultValidationError("Imagem excede o limite de 5MB.");
+    }
+
+    const isRiff =
+      webpBuffer.length >= 12 &&
+      webpBuffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+      webpBuffer.subarray(8, 12).toString("ascii") === "WEBP";
+    if (!isRiff) {
+      throw new VaultValidationError("Imagem inválida: esperado formato WebP.");
+    }
+
+    fs.writeFileSync(path.join(dir, "thumbnail.webp"), webpBuffer);
+
+    const metaPath = path.join(dir, "meta.json");
+    if (fs.existsSync(metaPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as Record<
+          string,
+          unknown
+        >;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          parsed.updatedAt = new Date().toISOString();
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        }
+      } catch {
+        // Preserve corrupted meta.json untouched
+      }
+    }
+
+    logger.info("VAULT:thumbnail", `Capa WebP salva para ${safeSlug}`);
+    return readComponentFolder(safeSlug);
+  }
+
   function deleteComponent(slug: string): boolean {
     const safeSlug = path.basename(slug);
     const dir = path.join(libraryDir, safeSlug);
@@ -433,6 +476,7 @@ export function createVaultStorage(
     listComponents,
     getComponent: readComponentFolder,
     saveComponent,
+    saveThumbnail,
     toggleFavorite,
     deleteComponent,
     searchComponents,

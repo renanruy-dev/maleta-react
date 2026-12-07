@@ -3,8 +3,14 @@
   "name": "Action Button Pulse",
   "description": "Botão interativo com contador de cliques, variantes de destaque e suporte a auto-demo no card.",
   "category": "Botões",
-  "tags": ["interativo", "contador", "tailwind"],
-  "collections": ["Base Design System"],
+  "tags": [
+    "interativo",
+    "contador",
+    "tailwind"
+  ],
+  "collections": [
+    "Base Design System"
+  ],
   "favorite": true,
   "entryFile": "Component.tsx",
   "previewFile": "Preview.tsx",
@@ -14,8 +20,12 @@
     "label": "Testar Componente",
     "variant": "primary"
   },
-  "dependencies": ["lucide-react"],
-  "styling": ["tailwind"],
+  "dependencies": [
+    "lucide-react"
+  ],
+  "styling": [
+    "tailwind"
+  ],
   "createdAt": "2026-12-07T14:00:00.000Z",
-  "updatedAt": "2026-12-07T14:00:00.000Z"
+  "updatedAt": "2026-12-07T15:30:51.128Z"
 }

@@ -1,7 +1,18 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import tailwindBrowserUrl from "@tailwindcss/browser?url";
 import type { ComponentRecord, PreviewBackground } from "../shared/types";
+import {
+  AUTO_CAPTURE_DONE_MSG,
+  CAPTURE_HEIGHT,
+  CAPTURE_REQUEST_MSG,
+  CAPTURE_RESULT_MSG,
+  CAPTURE_WIDTH,
+  captureElementToWebp,
+  uploadThumbnail,
+} from "../lib/thumbnail";
 import { loadComponentRuntime } from "./runtime-bundler";
+
+type SandboxMode = "interactive" | "autodemo" | "capture";
 
 const reportedClientErrors = new Set<string>();
 
@@ -51,6 +62,7 @@ function ensureTailwindRuntime(): Promise<void> {
 
 interface SandboxErrorBoundaryProps {
   slug: string;
+  onRuntimeError?: (error: Error) => void;
   children: React.ReactNode;
 }
 
@@ -70,6 +82,7 @@ class SandboxErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error) {
     reportClientErrorOnce(`SANDBOX:${this.props.slug}`, error.message, error.stack);
+    this.props.onRuntimeError?.(error);
   }
 
   render() {
@@ -87,9 +100,18 @@ class SandboxErrorBoundary extends React.Component<
 
 export function SandboxView({ slug }: { slug: string }) {
   const params = new URLSearchParams(window.location.search);
-  const mode = params.get("mode") === "autodemo" ? "autodemo" : "interactive";
+  const rawMode = params.get("mode");
+  const mode: SandboxMode =
+    rawMode === "autodemo"
+      ? "autodemo"
+      : rawMode === "capture"
+        ? "capture"
+        : "interactive";
   const bg = (params.get("bg") as PreviewBackground) || "dark";
   const isDark = bg === "dark";
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const autoCapturedRef = useRef(false);
 
   const [record, setRecord] = useState<ComponentRecord | null>(null);
   const [LoadedComp, setLoadedComp] =
@@ -101,7 +123,7 @@ export function SandboxView({ slug }: { slug: string }) {
     document.body.style.backgroundColor = isDark ? "#09090b" : "#ffffff";
     document.body.style.color = isDark ? "#f4f4f5" : "#18181b";
 
-    if (mode === "autodemo") {
+    if (mode === "autodemo" || mode === "capture") {
       document.documentElement.style.overflow = "hidden";
       document.body.style.overflow = "hidden";
     } else {
@@ -115,6 +137,7 @@ export function SandboxView({ slug }: { slug: string }) {
     let runtimeCleanup: (() => void) | null = null;
     const injectedStyles: HTMLStyleElement[] = [];
 
+    autoCapturedRef.current = false;
     setLoadError(null);
     setLoadedComp(null);
 
@@ -153,6 +176,17 @@ export function SandboxView({ slug }: { slug: string }) {
         const stack = err instanceof Error ? err.stack : undefined;
         setLoadError(message);
         reportClientErrorOnce(`SANDBOX:${slug}`, message, stack);
+        if (mode === "capture" && window.parent !== window) {
+          window.parent.postMessage(
+            {
+              type: AUTO_CAPTURE_DONE_MSG,
+              slug,
+              ok: false,
+              error: message,
+            },
+            window.location.origin
+          );
+        }
       });
 
     return () => {
@@ -164,17 +198,148 @@ export function SandboxView({ slug }: { slug: string }) {
         el.remove();
       }
     };
-  }, [slug]);
+  }, [slug, mode]);
+
+  // Manual capture listener via same-origin postMessage from Modal stage
+  useEffect(() => {
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data as { type?: string; requestId?: string } | null;
+      if (!payload || payload.type !== CAPTURE_REQUEST_MSG || !payload.requestId) return;
+
+      const replyTarget = event.source as Window | null;
+      try {
+        const el = stageRef.current;
+        if (!el) {
+          throw new Error("Palco de preview não disponível para captura.");
+        }
+        const width = el.clientWidth || window.innerWidth || CAPTURE_WIDTH;
+        const height = el.clientHeight || window.innerHeight || CAPTURE_HEIGHT;
+        const dataUrl = await captureElementToWebp(el, {
+          width,
+          height,
+          backgroundColor: isDark ? "#09090b" : "#ffffff",
+        });
+        const uploaded = await uploadThumbnail(slug, dataUrl);
+        replyTarget?.postMessage(
+          {
+            type: CAPTURE_RESULT_MSG,
+            requestId: payload.requestId,
+            ok: true,
+            slug,
+            updatedAt: uploaded.updatedAt,
+          },
+          window.location.origin
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        reportClientErrorOnce(`SANDBOX:capture:${slug}`, message);
+        replyTarget?.postMessage(
+          {
+            type: CAPTURE_RESULT_MSG,
+            requestId: payload.requestId,
+            ok: false,
+            slug,
+            error: message,
+          },
+          window.location.origin
+        );
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [slug, isDark]);
+
+  // Automatic background capture when mounted in ?mode=capture
+  useEffect(() => {
+    if (mode !== "capture" || !LoadedComp || !record || autoCapturedRef.current) {
+      return;
+    }
+    autoCapturedRef.current = true;
+    let cancelled = false;
+
+    const runAutoCapture = async () => {
+      try {
+        if ("fonts" in document) {
+          await document.fonts.ready.catch(() => undefined);
+        }
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
+
+        if (cancelled) return;
+        const el = stageRef.current;
+        if (!el) {
+          throw new Error("Palco oculto não disponível para captura automática.");
+        }
+
+        const dataUrl = await captureElementToWebp(el, {
+          width: CAPTURE_WIDTH,
+          height: CAPTURE_HEIGHT,
+          backgroundColor: isDark ? "#09090b" : "#ffffff",
+        });
+        const uploaded = await uploadThumbnail(slug, dataUrl);
+        if (!cancelled && window.parent !== window) {
+          window.parent.postMessage(
+            {
+              type: AUTO_CAPTURE_DONE_MSG,
+              slug,
+              ok: true,
+              updatedAt: uploaded.updatedAt,
+            },
+            window.location.origin
+          );
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        reportClientErrorOnce(`SANDBOX:auto-capture:${slug}`, message);
+        if (!cancelled && window.parent !== window) {
+          window.parent.postMessage(
+            {
+              type: AUTO_CAPTURE_DONE_MSG,
+              slug,
+              ok: false,
+              error: message,
+            },
+            window.location.origin
+          );
+        }
+      }
+    };
+
+    void runAutoCapture();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, LoadedComp, record, slug, isDark]);
+
+  const stageClass =
+    mode === "capture"
+      ? `${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} w-[1280px] h-[800px] overflow-hidden flex items-center justify-center pointer-events-none select-none`
+      : `${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} min-h-screen w-full flex items-center justify-center ${
+          mode === "autodemo" ? "pointer-events-none select-none overflow-hidden" : ""
+        }`;
 
   return (
-    <div
-      className={`${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} min-h-screen w-full flex items-center justify-center ${
-        mode === "autodemo" ? "pointer-events-none select-none overflow-hidden" : ""
-      }`}
-    >
+    <div ref={stageRef} className={stageClass}>
       <SandboxErrorBoundary
         key={`${slug}-${record?.meta.updatedAt ?? "init"}`}
         slug={slug}
+        onRuntimeError={(err) => {
+          if (mode === "capture" && window.parent !== window) {
+            window.parent.postMessage(
+              {
+                type: AUTO_CAPTURE_DONE_MSG,
+                slug,
+                ok: false,
+                error: err.message,
+              },
+              window.location.origin
+            );
+          }
+        }}
       >
         {loadError ? (
           <div className="p-4 m-4 max-w-xl rounded-xl border border-red-500/40 bg-red-950/60 text-red-200 text-xs font-mono">
