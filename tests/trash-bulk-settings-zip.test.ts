@@ -186,9 +186,17 @@ describe("Trash/Undo 10s, Bulk Operations, Settings & ZIP Backup/Export/Import",
     expect(restoreAfterPurge?.status).toBe(404);
   });
 
-  it("persists _settings.json and clears defaultTag when that tag is deleted", async () => {
+  it("persists _settings.json, applies defaultPreviewBg to existing components, and clears defaultTag when deleted", async () => {
     const logger = createLogger(logsDir);
     const vault = createVaultStorage(libraryDir, logger);
+
+    const createdCard = vault.saveComponent({
+      name: "Existing Dark Card",
+      defaultPreviewBg: "dark",
+      files: { "Component.tsx": "export default function C() { return <div />; }" },
+    });
+    const originalUpdatedAt = createdCard.meta.updatedAt;
+    await new Promise((r) => setTimeout(r, 15));
 
     const putSettings = await handleApiRequest({
       method: "PUT",
@@ -200,10 +208,17 @@ describe("Trash/Undo 10s, Bulk Operations, Settings & ZIP Backup/Export/Import",
         defaultSortBy: "favorites",
         defaultTag: "Hero",
         defaultPreviewBg: "light",
+        applyPreviewBgToAll: true,
         optimizedMode: true,
       },
     });
     expect(putSettings?.status).toBe(200);
+
+    const webp = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+      0x56, 0x50, 0x38, 0x20,
+    ]);
+    vault.saveThumbnail("existing-dark-card", webp, "light");
 
     const reloadedVault = createVaultStorage(libraryDir, logger);
     expect(reloadedVault.getSettings()).toEqual({
@@ -213,6 +228,10 @@ describe("Trash/Undo 10s, Bulk Operations, Settings & ZIP Backup/Export/Import",
       defaultPreviewBg: "light",
       optimizedMode: true,
     });
+    const reloadedCard = reloadedVault.getComponent("existing-dark-card");
+    expect(reloadedCard?.meta.defaultPreviewBg).toBe("light");
+    expect(reloadedCard?.meta.capturedPreviewBg).toBe("light");
+    expect(reloadedCard?.meta.updatedAt).toBe(originalUpdatedAt);
 
     await handleApiRequest({
       method: "POST",

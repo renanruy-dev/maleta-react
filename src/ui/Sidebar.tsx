@@ -6,6 +6,7 @@ import {
   Folder,
   FolderKanban,
   FolderPlus,
+  GripVertical,
   Pencil,
   Plus,
   Star,
@@ -13,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { TaxonomyStore } from "../shared/types";
-import { buildProjectTree } from "../lib/tags";
+import { buildProjectTree, type ProjectTreeNode } from "../lib/tags";
 
 export interface SidebarProps {
   totalCount: number;
@@ -27,8 +28,33 @@ export interface SidebarProps {
   onSelectProjectPath: (projectPath: string) => void;
   onAddProjectPath: (projectPath: string) => Promise<void>;
   onRenameProjectPath: (from: string, to: string) => Promise<void>;
+  onReorderProjects: (orderedProjects: string[]) => Promise<void>;
+  onMoveSubfolder: (
+    from: string,
+    to: string,
+    orderedProjects: string[]
+  ) => Promise<void>;
   onRequestDeleteProject: (projectPath: string) => void;
   onRequestDeleteSubfolder: (subfolderPath: string) => void;
+}
+
+type DragItem =
+  | { kind: "project"; path: string }
+  | { kind: "subfolder"; path: string };
+
+type DropIndicator =
+  | { targetKind: "project"; path: string; position: "before" | "after" | "inside" }
+  | { targetKind: "subfolder"; path: string; position: "before" | "after" };
+
+function flattenProjectTree(tree: ProjectTreeNode[]): string[] {
+  const result: string[] = [];
+  for (const node of tree) {
+    result.push(node.path);
+    for (const sub of node.subfolders) {
+      result.push(sub.path);
+    }
+  }
+  return result;
 }
 
 export function Sidebar({
@@ -43,6 +69,8 @@ export function Sidebar({
   onSelectProjectPath,
   onAddProjectPath,
   onRenameProjectPath,
+  onReorderProjects,
+  onMoveSubfolder,
   onRequestDeleteProject,
   onRequestDeleteSubfolder,
 }: SidebarProps) {
@@ -57,6 +85,10 @@ export function Sidebar({
     isSubfolder: boolean;
   } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [dragError, setDragError] = useState<string | null>(null);
+
+  const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
 
   const projectTree = useMemo(
     () => buildProjectTree(taxonomies.projects),
@@ -115,6 +147,153 @@ export function Sidebar({
     }));
   };
 
+  const clearDragState = () => {
+    setDragItem(null);
+    setDropIndicator(null);
+  };
+
+  const handleDropOnProject = async (
+    targetProjectPath: string,
+    position: "before" | "after" | "inside"
+  ) => {
+    if (!dragItem || isBusy) return;
+    setDragError(null);
+
+    const cloned: ProjectTreeNode[] = projectTree.map((n) => ({
+      ...n,
+      subfolders: [...n.subfolders],
+    }));
+
+    if (dragItem.kind === "project") {
+      if (dragItem.path === targetProjectPath || position === "inside") {
+        clearDragState();
+        return;
+      }
+      const fromIdx = cloned.findIndex((n) => n.path === dragItem.path);
+      if (fromIdx === -1) {
+        clearDragState();
+        return;
+      }
+      const [movedNode] = cloned.splice(fromIdx, 1);
+      const targetIdx = cloned.findIndex((n) => n.path === targetProjectPath);
+      if (targetIdx === -1) {
+        clearDragState();
+        return;
+      }
+      const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+      cloned.splice(insertIdx, 0, movedNode);
+
+      clearDragState();
+      setIsBusy(true);
+      try {
+        await onReorderProjects(flattenProjectTree(cloned));
+      } finally {
+        setIsBusy(false);
+      }
+      return;
+    }
+
+    // Dragging subfolder onto a root project header -> move into that project
+    const [srcRoot, subName] = dragItem.path.split("/");
+    if (!srcRoot || !subName || srcRoot === targetProjectPath) {
+      clearDragState();
+      return;
+    }
+    const srcNode = cloned.find((n) => n.path === srcRoot);
+    const dstNode = cloned.find((n) => n.path === targetProjectPath);
+    if (!srcNode || !dstNode) {
+      clearDragState();
+      return;
+    }
+
+    const newPath = `${targetProjectPath}/${subName}`;
+    if (dstNode.subfolders.some((s) => s.path === newPath)) {
+      setDragError(`Já existe a subpasta "${subName}" em "${targetProjectPath}".`);
+      clearDragState();
+      return;
+    }
+
+    srcNode.subfolders = srcNode.subfolders.filter((s) => s.path !== dragItem.path);
+    dstNode.subfolders.push({ name: subName, path: newPath });
+    setCollapsedProjects((prev) => ({ ...prev, [targetProjectPath]: false }));
+
+    clearDragState();
+    setIsBusy(true);
+    try {
+      await onMoveSubfolder(dragItem.path, newPath, flattenProjectTree(cloned));
+    } catch (err) {
+      setDragError(err instanceof Error ? err.message : "Erro ao mover subpasta.");
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDropOnSubfolder = async (
+    targetSubPath: string,
+    position: "before" | "after"
+  ) => {
+    if (!dragItem || dragItem.kind !== "subfolder" || isBusy) {
+      clearDragState();
+      return;
+    }
+    if (dragItem.path === targetSubPath) {
+      clearDragState();
+      return;
+    }
+    setDragError(null);
+
+    const [srcRoot, subName] = dragItem.path.split("/");
+    const [dstRoot] = targetSubPath.split("/");
+    if (!srcRoot || !subName || !dstRoot) {
+      clearDragState();
+      return;
+    }
+
+    const cloned: ProjectTreeNode[] = projectTree.map((n) => ({
+      ...n,
+      subfolders: [...n.subfolders],
+    }));
+    const srcNode = cloned.find((n) => n.path === srcRoot);
+    const dstNode = cloned.find((n) => n.path === dstRoot);
+    if (!srcNode || !dstNode) {
+      clearDragState();
+      return;
+    }
+
+    const newPath = `${dstRoot}/${subName}`;
+    if (
+      srcRoot !== dstRoot &&
+      dstNode.subfolders.some((s) => s.path === newPath)
+    ) {
+      setDragError(`Já existe a subpasta "${subName}" em "${dstRoot}".`);
+      clearDragState();
+      return;
+    }
+
+    srcNode.subfolders = srcNode.subfolders.filter((s) => s.path !== dragItem.path);
+    const targetIdx = dstNode.subfolders.findIndex((s) => s.path === targetSubPath);
+    if (targetIdx === -1) {
+      clearDragState();
+      return;
+    }
+    const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+    dstNode.subfolders.splice(insertIdx, 0, { name: subName, path: newPath });
+
+    clearDragState();
+    setIsBusy(true);
+    try {
+      if (srcRoot === dstRoot) {
+        await onReorderProjects(flattenProjectTree(cloned));
+      } else {
+        await onMoveSubfolder(dragItem.path, newPath, flattenProjectTree(cloned));
+      }
+    } catch (err) {
+      setDragError(err instanceof Error ? err.message : "Erro ao mover subpasta.");
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const isAllSelected = !onlyFavorites && !selectedProjectPath;
 
   return (
@@ -152,8 +331,15 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Projetos (com subpastas) */}
-      <div className="space-y-1">
+      {/* Projetos (com subpastas e drag & drop) */}
+      <div
+        className="space-y-1"
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setDropIndicator(null);
+          }
+        }}
+      >
         <div className="px-2.5 flex items-center justify-between">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             Projetos
@@ -173,6 +359,20 @@ export function Sidebar({
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {dragError && (
+          <div className="mx-1 px-2.5 py-1.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-500 dark:text-red-300 flex items-center justify-between gap-2">
+            <span className="truncate">{dragError}</span>
+            <button
+              type="button"
+              onClick={() => setDragError(null)}
+              aria-label="Fechar aviso"
+              className="shrink-0 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
 
         {addingProject && (
           <div className="px-2 py-1.5 flex items-center gap-1">
@@ -225,6 +425,13 @@ export function Sidebar({
           const isSelectedRoot = selectedProjectPath === node.path;
           const hasSubfolders = node.subfolders.length > 0;
           const isCollapsed = Boolean(collapsedProjects[node.path]);
+          const isDraggingThisRoot =
+            dragItem?.kind === "project" && dragItem.path === node.path;
+          const projectDrop =
+            dropIndicator?.targetKind === "project" &&
+            dropIndicator.path === node.path
+              ? dropIndicator.position
+              : null;
 
           return (
             <div key={node.path} className="space-y-0.5">
@@ -268,19 +475,85 @@ export function Sidebar({
                 </div>
               ) : (
                 <div
-                  className={`group flex items-center justify-between rounded-lg pr-1.5 ${
+                  draggable={!editing && !isBusy}
+                  onDragStart={(e) => {
+                    e.stopPropagation();
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", node.path);
+                    setDragError(null);
+                    setDragItem({ kind: "project", path: node.path });
+                  }}
+                  onDragEnd={clearDragState}
+                  onDragOver={(e) => {
+                    if (!dragItem) return;
+                    if (dragItem.kind === "project") {
+                      if (dragItem.path === node.path) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos =
+                        e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                      setDropIndicator({
+                        targetKind: "project",
+                        path: node.path,
+                        position: pos,
+                      });
+                    } else if (dragItem.kind === "subfolder") {
+                      const [srcRoot] = dragItem.path.split("/");
+                      if (srcRoot === node.path) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      setDropIndicator({
+                        targetKind: "project",
+                        path: node.path,
+                        position: "inside",
+                      });
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!dragItem) return;
+                    if (dragItem.kind === "project") {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos =
+                        e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                      void handleDropOnProject(node.path, pos);
+                    } else {
+                      void handleDropOnProject(node.path, "inside");
+                    }
+                  }}
+                  className={`group relative flex items-center justify-between rounded-lg pr-1.5 transition-opacity ${
+                    isDraggingThisRoot ? "opacity-40" : ""
+                  } ${
+                    projectDrop === "before"
+                      ? "border-t-2 border-indigo-500 rounded-t-none"
+                      : projectDrop === "after"
+                        ? "border-b-2 border-indigo-500 rounded-b-none"
+                        : projectDrop === "inside"
+                          ? "ring-2 ring-indigo-500/60 bg-indigo-500/10"
+                          : ""
+                  } ${
                     isSelectedRoot
                       ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium"
                       : "hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-300"
                   }`}
                 >
                   <div className="flex-1 min-w-0 flex items-center">
+                    <span
+                      title="Arrastar para reordenar projeto"
+                      className="pl-1 text-zinc-400 opacity-0 group-hover:opacity-70 cursor-grab active:cursor-grabbing shrink-0"
+                    >
+                      <GripVertical className="w-3 h-3" />
+                    </span>
                     {hasSubfolders ? (
                       <button
                         type="button"
                         onClick={() => toggleCollapse(node.path)}
-                        aria-label={isCollapsed ? `Expandir ${node.name}` : `Recolher ${node.name}`}
-                        className="p-1.5 pl-2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+                        aria-label={
+                          isCollapsed ? `Expandir ${node.name}` : `Recolher ${node.name}`
+                        }
+                        className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
                       >
                         {isCollapsed ? (
                           <ChevronRight className="w-3 h-3" />
@@ -289,7 +562,7 @@ export function Sidebar({
                         )}
                       </button>
                     ) : (
-                      <span className="w-6 shrink-0" />
+                      <span className="w-5 shrink-0" />
                     )}
                     <button
                       type="button"
@@ -406,6 +679,13 @@ export function Sidebar({
                     const isEditingSub =
                       editing?.from === sub.path && editing.isSubfolder;
                     const isSelectedSub = selectedProjectPath === sub.path;
+                    const isDraggingThisSub =
+                      dragItem?.kind === "subfolder" && dragItem.path === sub.path;
+                    const subDrop =
+                      dropIndicator?.targetKind === "subfolder" &&
+                      dropIndicator.path === sub.path
+                        ? dropIndicator.position
+                        : null;
 
                     if (isEditingSub) {
                       return (
@@ -454,20 +734,69 @@ export function Sidebar({
                     return (
                       <div
                         key={sub.path}
-                        className={`group/sub flex items-center justify-between rounded-lg pr-1.5 ${
+                        draggable={!editing && !isBusy}
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", sub.path);
+                          setDragError(null);
+                          setDragItem({ kind: "subfolder", path: sub.path });
+                        }}
+                        onDragEnd={clearDragState}
+                        onDragOver={(e) => {
+                          if (!dragItem || dragItem.kind !== "subfolder") return;
+                          if (dragItem.path === sub.path) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = "move";
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos =
+                            e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                          setDropIndicator({
+                            targetKind: "subfolder",
+                            path: sub.path,
+                            position: pos,
+                          });
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (!dragItem || dragItem.kind !== "subfolder") return;
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos =
+                            e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                          void handleDropOnSubfolder(sub.path, pos);
+                        }}
+                        className={`group/sub flex items-center justify-between rounded-lg pr-1.5 transition-opacity ${
+                          isDraggingThisSub ? "opacity-40" : ""
+                        } ${
+                          subDrop === "before"
+                            ? "border-t-2 border-indigo-500 rounded-t-none"
+                            : subDrop === "after"
+                              ? "border-b-2 border-indigo-500 rounded-b-none"
+                              : ""
+                        } ${
                           isSelectedSub
                             ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium"
                             : "hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => onSelectProjectPath(sub.path)}
-                          className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1 text-xs text-left cursor-pointer"
-                        >
-                          <Folder className="w-3 h-3 opacity-70 shrink-0" />
-                          <span className="truncate">{sub.name}</span>
-                        </button>
+                        <div className="flex-1 min-w-0 flex items-center">
+                          <span
+                            title="Arrastar para reordenar ou mover subpasta"
+                            className="pl-1 text-zinc-400 opacity-0 group-hover/sub:opacity-70 cursor-grab active:cursor-grabbing shrink-0"
+                          >
+                            <GripVertical className="w-2.5 h-2.5" />
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onSelectProjectPath(sub.path)}
+                            className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1 text-xs text-left cursor-pointer"
+                          >
+                            <Folder className="w-3 h-3 opacity-70 shrink-0" />
+                            <span className="truncate">{sub.name}</span>
+                          </button>
+                        </div>
 
                         <div className="flex items-center gap-0.5 shrink-0">
                           <div className="hidden group-hover/sub:flex group-focus-within/sub:flex items-center gap-0.5 mr-0.5">

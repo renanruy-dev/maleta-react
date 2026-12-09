@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import tailwindBrowserUrl from "@tailwindcss/browser?url";
 import type { ComponentRecord, PreviewBackground } from "../shared/types";
 import {
@@ -7,10 +7,40 @@ import {
   CAPTURE_REQUEST_MSG,
   CAPTURE_RESULT_MSG,
   CAPTURE_WIDTH,
+  THUMBNAIL_LAYOUT_VERSION,
   captureElementToWebp,
   uploadThumbnail,
 } from "../lib/thumbnail";
 import { loadComponentRuntime } from "./runtime-bundler";
+
+function isTransparentBox(el: HTMLElement): boolean {
+  const style = window.getComputedStyle(el);
+  const bg = style.backgroundColor;
+  const hasBg = Boolean(bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)");
+  const hasBgImage = Boolean(style.backgroundImage && style.backgroundImage !== "none");
+  const hasBorder =
+    parseFloat(style.borderTopWidth) > 0 ||
+    parseFloat(style.borderRightWidth) > 0 ||
+    parseFloat(style.borderBottomWidth) > 0 ||
+    parseFloat(style.borderLeftWidth) > 0;
+  const hasShadow = Boolean(style.boxShadow && style.boxShadow !== "none");
+  return !hasBg && !hasBgImage && !hasBorder && !hasShadow;
+}
+
+function findVisualTargetElement(container: HTMLElement): HTMLElement {
+  let current: HTMLElement = container;
+  while (current.children.length === 1) {
+    const onlyChild = current.children[0];
+    if (!(onlyChild instanceof HTMLElement)) break;
+    const hasDirectText = Array.from(current.childNodes).some(
+      (n) => n.nodeType === Node.TEXT_NODE && (n.textContent?.trim().length ?? 0) > 0
+    );
+    if (hasDirectText) break;
+    if (current !== container && !isTransparentBox(current)) break;
+    current = onlyChild;
+  }
+  return current;
+}
 
 type SandboxMode = "interactive" | "autodemo" | "capture";
 
@@ -111,12 +141,39 @@ export function SandboxView({ slug }: { slug: string }) {
   const isDark = bg === "dark";
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageContentRef = useRef<HTMLDivElement | null>(null);
   const autoCapturedRef = useRef(false);
+  const fitScaleRef = useRef(1);
+  const [fitScale, setFitScale] = useState(1);
 
   const [record, setRecord] = useState<ComponentRecord | null>(null);
   const [LoadedComp, setLoadedComp] =
     useState<React.ComponentType<Record<string, unknown>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const recomputeFitScale = useCallback(() => {
+    if (mode !== "capture" && mode !== "autodemo") return;
+    const contentEl = stageContentRef.current;
+    if (!contentEl) return;
+
+    const targetEl = findVisualTargetElement(contentEl);
+    const rect = targetEl.getBoundingClientRect();
+    const prevScale = fitScaleRef.current || 1;
+    const naturalW = rect.width / prevScale;
+    const naturalH = rect.height / prevScale;
+    if (naturalW <= 0 || naturalH <= 0) return;
+
+    const targetW = CAPTURE_WIDTH * 0.8;
+    const targetH = CAPTURE_HEIGHT * 0.76;
+    const rawScale = Math.min(targetW / naturalW, targetH / naturalH);
+    const clamped = Math.min(3.0, Math.max(0.5, rawScale));
+    const rounded = Math.round(clamped * 1000) / 1000;
+
+    if (Math.abs(rounded - fitScaleRef.current) > 0.01) {
+      fitScaleRef.current = rounded;
+      setFitScale(rounded);
+    }
+  }, [mode]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -200,6 +257,37 @@ export function SandboxView({ slug }: { slug: string }) {
     };
   }, [slug, mode]);
 
+  // Keep dynamic fit-scale synchronized in card/autodemo modes as styles & fonts settle
+  useEffect(() => {
+    if ((mode !== "capture" && mode !== "autodemo") || !LoadedComp) {
+      fitScaleRef.current = 1;
+      setFitScale(1);
+      return;
+    }
+
+    recomputeFitScale();
+    const t1 = window.setTimeout(recomputeFitScale, 80);
+    const t2 = window.setTimeout(recomputeFitScale, 300);
+
+    let resizeObs: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && stageContentRef.current) {
+      resizeObs = new ResizeObserver(() => recomputeFitScale());
+      resizeObs.observe(stageContentRef.current);
+    }
+
+    const styleObs = new MutationObserver(() => {
+      requestAnimationFrame(() => recomputeFitScale());
+    });
+    styleObs.observe(document.head, { childList: true, subtree: true });
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      resizeObs?.disconnect();
+      styleObs.disconnect();
+    };
+  }, [mode, LoadedComp, recomputeFitScale]);
+
   // Manual capture listener via same-origin postMessage from Modal stage
   useEffect(() => {
     const onMessage = async (event: MessageEvent) => {
@@ -220,7 +308,8 @@ export function SandboxView({ slug }: { slug: string }) {
           height,
           backgroundColor: isDark ? "#09090b" : "#ffffff",
         });
-        const uploaded = await uploadThumbnail(slug, dataUrl);
+        const capturedBg: PreviewBackground = isDark ? "dark" : "light";
+        const uploaded = await uploadThumbnail(slug, dataUrl, capturedBg);
         replyTarget?.postMessage(
           {
             type: CAPTURE_RESULT_MSG,
@@ -228,6 +317,8 @@ export function SandboxView({ slug }: { slug: string }) {
             ok: true,
             slug,
             updatedAt: uploaded.updatedAt,
+            thumbnailUpdatedAt: uploaded.thumbnailUpdatedAt,
+            capturedPreviewBg: capturedBg,
           },
           window.location.origin
         );
@@ -268,6 +359,10 @@ export function SandboxView({ slug }: { slug: string }) {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
         );
         await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
+        recomputeFitScale();
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
 
         if (cancelled) return;
         const el = stageRef.current;
@@ -280,7 +375,8 @@ export function SandboxView({ slug }: { slug: string }) {
           height: CAPTURE_HEIGHT,
           backgroundColor: isDark ? "#09090b" : "#ffffff",
         });
-        const uploaded = await uploadThumbnail(slug, dataUrl);
+        const capturedBg: PreviewBackground = isDark ? "dark" : "light";
+        const uploaded = await uploadThumbnail(slug, dataUrl, capturedBg);
         if (!cancelled && window.parent !== window) {
           window.parent.postMessage(
             {
@@ -288,6 +384,9 @@ export function SandboxView({ slug }: { slug: string }) {
               slug,
               ok: true,
               updatedAt: uploaded.updatedAt,
+              thumbnailUpdatedAt: uploaded.thumbnailUpdatedAt,
+              thumbnailVersion: THUMBNAIL_LAYOUT_VERSION,
+              capturedPreviewBg: capturedBg,
             },
             window.location.origin
           );
@@ -313,7 +412,7 @@ export function SandboxView({ slug }: { slug: string }) {
     return () => {
       cancelled = true;
     };
-  }, [mode, LoadedComp, record, slug, isDark]);
+  }, [mode, LoadedComp, record, slug, isDark, recomputeFitScale]);
 
   const stageClass =
     mode === "capture"
@@ -347,14 +446,27 @@ export function SandboxView({ slug }: { slug: string }) {
             <div className="whitespace-pre-wrap break-words">{loadError}</div>
           </div>
         ) : LoadedComp && record ? (
-          record.meta.previewFile ? (
-            <LoadedComp
-              isAutoDemo={mode === "autodemo"}
-              customProps={record.meta.defaultProps}
-            />
-          ) : (
-            <LoadedComp {...record.meta.defaultProps} />
-          )
+          <div
+            ref={stageContentRef}
+            className="w-full flex items-center justify-center"
+            style={
+              mode === "capture" || mode === "autodemo"
+                ? {
+                    transform: `scale(${fitScale})`,
+                    transformOrigin: "center center",
+                  }
+                : undefined
+            }
+          >
+            {record.meta.previewFile ? (
+              <LoadedComp
+                isAutoDemo={mode === "autodemo"}
+                customProps={record.meta.defaultProps}
+              />
+            ) : (
+              <LoadedComp {...record.meta.defaultProps} />
+            )}
+          </div>
         ) : (
           <div className="text-xs opacity-50">Carregando preview...</div>
         )}

@@ -18,6 +18,9 @@ export interface ComponentMeta {
   previewFile?: string;
   staticHoverOnly: boolean;
   defaultPreviewBg: PreviewBackground;
+  capturedPreviewBg?: PreviewBackground;
+  thumbnailUpdatedAt?: string;
+  thumbnailVersion?: number;
   defaultProps: Record<string, unknown>;
   dependencies: string[];
   styling: StylingKind[];

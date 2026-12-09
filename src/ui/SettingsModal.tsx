@@ -32,7 +32,9 @@ export interface SettingsModalProps {
   errorLogs: string[];
   serverStopped: boolean;
   onRefreshLogs: () => Promise<void>;
-  onUpdateSettings: (partial: Partial<VaultSettings>) => Promise<void>;
+  onUpdateSettings: (
+    partial: Partial<VaultSettings> & { applyPreviewBgToAll?: boolean }
+  ) => Promise<void>;
   onImportSuccess: (result: {
     importedSlugs: string[];
     taxonomies: TaxonomyStore;
@@ -100,7 +102,9 @@ export function SettingsModal({
 
   const optimized = settings.optimizedMode;
 
-  const handleSettingChange = async (partial: Partial<VaultSettings>) => {
+  const handleSettingChange = async (
+    partial: Partial<VaultSettings> & { applyPreviewBgToAll?: boolean }
+  ) => {
     await onUpdateSettings(partial);
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 1400);
@@ -363,14 +367,22 @@ export function SettingsModal({
 
                 {/* Default Preview Background */}
                 <div className="space-y-2">
-                  <label className="block text-xs font-semibold">
-                    Fundo padrão do preview (novos componentes)
-                  </label>
+                  <div>
+                    <label className="block text-xs font-semibold">
+                      Fundo padrão do preview
+                    </label>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Aplica nos cards, ao abrir componentes e como padrão ao criar novos.
+                    </p>
+                  </div>
                   <div className="grid grid-cols-2 gap-2 max-w-xs">
                     <button
                       type="button"
                       onClick={() =>
-                        void handleSettingChange({ defaultPreviewBg: "dark" })
+                        void handleSettingChange({
+                          defaultPreviewBg: "dark",
+                          applyPreviewBgToAll: true,
+                        })
                       }
                       className={`py-2 rounded-xl border text-xs font-medium cursor-pointer ${
                         settings.defaultPreviewBg === "dark"
@@ -383,7 +395,10 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() =>
-                        void handleSettingChange({ defaultPreviewBg: "light" })
+                        void handleSettingChange({
+                          defaultPreviewBg: "light",
+                          applyPreviewBgToAll: true,
+                        })
                       }
                       className={`py-2 rounded-xl border text-xs font-medium cursor-pointer ${
                         settings.defaultPreviewBg === "light"

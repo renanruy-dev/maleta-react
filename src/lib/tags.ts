@@ -137,16 +137,12 @@ export function buildProjectTree(projects?: string[] | null): ProjectTreeNode[] 
     }
   }
 
-  return Array.from(map.entries())
-    .sort((a, b) => a[0].localeCompare(b[0], "pt-BR", { sensitivity: "base" }))
-    .map(([root, subs]) => ({
-      name: root,
-      path: root,
-      subfolders: Array.from(subs)
-        .sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }))
-        .map((sub) => ({
-          name: sub,
-          path: `${root}/${sub}`,
-        })),
-    }));
+  return Array.from(map.entries()).map(([root, subs]) => ({
+    name: root,
+    path: root,
+    subfolders: Array.from(subs).map((sub) => ({
+      name: sub,
+      path: `${root}/${sub}`,
+    })),
+  }));
 }

@@ -14,6 +14,7 @@ import type {
   VaultSettings,
 } from "../src/shared/types";
 import { analyzeComponentFiles } from "../src/lib/code-tools";
+import { THUMBNAIL_LAYOUT_VERSION } from "../src/lib/thumbnail";
 import {
   DEFAULT_USER_TAGS,
   getProjectRoot,
@@ -49,6 +50,13 @@ export type TaxonomyKind = "tag" | "project";
 export type TaxonomyUpdateInput =
   | { action: "add"; kind: TaxonomyKind; name: string }
   | { action: "rename"; kind: TaxonomyKind; from: string; to: string }
+  | {
+      action: "move";
+      kind: "project";
+      from: string;
+      to: string;
+      orderedProjects?: string[];
+    }
   | {
       action: "remove";
       kind: TaxonomyKind;
@@ -95,7 +103,11 @@ export interface VaultStorage {
   listComponents(): ComponentRecord[];
   getComponent(slug: string): ComponentRecord | null;
   saveComponent(input: SaveComponentInput): ComponentRecord;
-  saveThumbnail(slug: string, webpBuffer: Buffer): ComponentRecord | null;
+  saveThumbnail(
+    slug: string,
+    webpBuffer: Buffer,
+    capturedBg?: PreviewBackground
+  ): ComponentRecord | null;
   toggleFavorite(slug: string, favorite?: boolean): ComponentRecord | null;
   deleteComponent(slug: string): boolean;
   searchComponents(query: string): SearchResultItem[];
@@ -110,7 +122,9 @@ export interface VaultStorage {
   restoreTrash(trashId: string): RestoreTrashResult | null;
   purgeTrash(trashId: string): boolean;
   getSettings(): VaultSettings;
-  updateSettings(partial: Partial<VaultSettings>): VaultSettings;
+  updateSettings(
+    partial: Partial<VaultSettings> & { applyPreviewBgToAll?: boolean }
+  ): VaultSettings;
   createBackupZip(): Buffer;
   createExportZip(slugs: string[]): Buffer;
   importZip(zipBuffer: Buffer, conflictMode?: "rename" | "overwrite"): ImportZipResult;
@@ -180,9 +194,7 @@ function ensureParentProjects(projects: string[]): string[] {
     set.add(getProjectRoot(norm));
     set.add(norm);
   }
-  return Array.from(set).sort((a, b) =>
-    a.localeCompare(b, "pt-BR", { sensitivity: "base" })
-  );
+  return Array.from(set);
 }
 
 function validateProjectSegmentInput(raw: string, allowSlash: boolean): string {
@@ -634,7 +646,9 @@ export function createVaultStorage(
     }
   }
 
-  function updateSettings(partial: Partial<VaultSettings>): VaultSettings {
+  function updateSettings(
+    partial: Partial<VaultSettings> & { applyPreviewBgToAll?: boolean }
+  ): VaultSettings {
     const current = getSettings();
     const next: VaultSettings = {
       theme:
@@ -674,6 +688,21 @@ export function createVaultStorage(
     };
 
     fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2) + "\n", "utf-8");
+
+    if (
+      partial.defaultPreviewBg !== undefined &&
+      (partial.applyPreviewBgToAll || partial.defaultPreviewBg !== current.defaultPreviewBg)
+    ) {
+      updateValidComponentMetas(
+        (meta) => {
+          if (meta.defaultPreviewBg === next.defaultPreviewBg) return false;
+          meta.defaultPreviewBg = next.defaultPreviewBg;
+          return true;
+        },
+        { touchUpdatedAt: false }
+      );
+    }
+
     logger.info("VAULT:settings", "Configurações atualizadas");
     return next;
   }
@@ -721,16 +750,16 @@ export function createVaultStorage(
       tags: Array.from(tagMap.values()).sort((a, b) =>
         a.localeCompare(b, "pt-BR", { sensitivity: "base" })
       ),
-      projects: Array.from(projectSet).sort((a, b) =>
-        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
-      ),
+      projects: Array.from(projectSet),
       seededDefaultTags: raw.seededDefaultTags ?? true,
     };
   }
 
   function updateValidComponentMetas(
-    mutator: (meta: ComponentMeta) => boolean
+    mutator: (meta: ComponentMeta) => boolean,
+    options?: { touchUpdatedAt?: boolean }
   ): void {
+    const touchUpdatedAt = options?.touchUpdatedAt ?? true;
     for (const slug of listComponentDirs()) {
       const metaPath = path.join(libraryDir, slug, "meta.json");
       if (!fs.existsSync(metaPath)) continue;
@@ -738,7 +767,9 @@ export function createVaultStorage(
         const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ComponentMeta;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
         if (mutator(parsed)) {
-          parsed.updatedAt = new Date().toISOString();
+          if (touchUpdatedAt) {
+            parsed.updatedAt = new Date().toISOString();
+          }
           fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
         }
       } catch {
@@ -885,7 +916,11 @@ export function createVaultStorage(
     return readComponentFolder(safeSlug);
   }
 
-  function saveThumbnail(slug: string, webpBuffer: Buffer): ComponentRecord | null {
+  function saveThumbnail(
+    slug: string,
+    webpBuffer: Buffer,
+    capturedBg?: PreviewBackground
+  ): ComponentRecord | null {
     const safeSlug = path.basename(slug);
     const dir = path.join(libraryDir, safeSlug);
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
@@ -915,7 +950,11 @@ export function createVaultStorage(
           unknown
         >;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          parsed.updatedAt = new Date().toISOString();
+          parsed.thumbnailUpdatedAt = new Date().toISOString();
+          parsed.thumbnailVersion = THUMBNAIL_LAYOUT_VERSION;
+          if (capturedBg === "dark" || capturedBg === "light") {
+            parsed.capturedPreviewBg = capturedBg;
+          }
           fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
         }
       } catch {
@@ -1100,6 +1139,46 @@ export function createVaultStorage(
         return getTaxonomies();
       }
 
+      if (input.action === "move") {
+        const fromPath = validateProjectSegmentInput(input.from, true);
+        const toPath = validateProjectSegmentInput(input.to, true);
+        if (!fromPath.includes("/") || !toPath.includes("/")) {
+          throw new VaultValidationError(
+            "A movimentação entre projetos requer caminhos Projeto/Subpasta."
+          );
+        }
+        if (fromPath !== toPath && current.projects.includes(toPath)) {
+          throw new VaultValidationError(`Já existe uma subpasta "${toPath}".`);
+        }
+
+        if (fromPath !== toPath) {
+          updateValidComponentMetas((meta) => {
+            if (!Array.isArray(meta.collections)) return false;
+            let changed = false;
+            const mapped = meta.collections.map((col) => {
+              const norm = normalizeProjectPath(col);
+              if (norm === fromPath) {
+                changed = true;
+                return toPath;
+              }
+              return col;
+            });
+            if (!changed) return false;
+            meta.collections = normalizeProjectList(mapped);
+            return true;
+          });
+        }
+
+        const mappedCurrent = current.projects.map((p) => (p === fromPath ? toPath : p));
+        const ordered = Array.isArray(input.orderedProjects)
+          ? ensureParentProjects([...input.orderedProjects, ...mappedCurrent])
+          : ensureParentProjects(mappedCurrent);
+        current.projects = ordered;
+        writeTaxonomiesFile(current);
+        logger.info("VAULT:taxonomies", `Subpasta movida: ${fromPath} -> ${toPath}`);
+        return getTaxonomies();
+      }
+
       if (input.action === "remove") {
         const nameRaw = input.name.trim();
         if (!nameRaw) {
@@ -1179,7 +1258,7 @@ export function createVaultStorage(
           : current.tags,
       projects:
         input.projects !== undefined
-          ? ensureParentProjects(input.projects)
+          ? ensureParentProjects([...input.projects, ...current.projects])
           : current.projects,
       seededDefaultTags: input.seededDefaultTags ?? true,
     };

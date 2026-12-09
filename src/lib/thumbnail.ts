@@ -1,7 +1,8 @@
-import type { ComponentRecord } from "../shared/types";
+import type { ComponentRecord, PreviewBackground } from "../shared/types";
 
 export const CAPTURE_WIDTH = 1280;
 export const CAPTURE_HEIGHT = 800;
+export const THUMBNAIL_LAYOUT_VERSION = 2;
 
 export const CAPTURE_REQUEST_MSG = "vault:capture-thumbnail";
 export const CAPTURE_RESULT_MSG = "vault:capture-result";
@@ -18,6 +19,9 @@ export interface CaptureResultMessage {
   ok: boolean;
   slug: string;
   updatedAt?: string;
+  thumbnailUpdatedAt?: string;
+  thumbnailVersion?: number;
+  capturedPreviewBg?: PreviewBackground;
   error?: string;
 }
 
@@ -26,6 +30,9 @@ export interface AutoCaptureDoneMessage {
   slug: string;
   ok: boolean;
   updatedAt?: string;
+  thumbnailUpdatedAt?: string;
+  thumbnailVersion?: number;
+  capturedPreviewBg?: PreviewBackground;
   error?: string;
 }
 
@@ -34,6 +41,7 @@ export interface UploadThumbnailResponse {
   slug: string;
   hasThumbnail: boolean;
   updatedAt: string;
+  thumbnailUpdatedAt?: string;
   component?: ComponentRecord;
 }
 
@@ -64,12 +72,13 @@ export async function captureElementToWebp(
 
 export async function uploadThumbnail(
   slug: string,
-  dataUrl: string
+  dataUrl: string,
+  bg?: PreviewBackground
 ): Promise<UploadThumbnailResponse> {
   const res = await fetch(`/api/components/${encodeURIComponent(slug)}/thumbnail`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ image: dataUrl }),
+    body: JSON.stringify({ image: dataUrl, bg }),
   });
 
   const data = (await res.json()) as UploadThumbnailResponse & { error?: string };

@@ -1,4 +1,4 @@
-import type { VaultSettings } from "../src/shared/types";
+import type { PreviewBackground, VaultSettings } from "../src/shared/types";
 import type { VaultLogger } from "./logger";
 import {
   VaultValidationError,
@@ -90,7 +90,9 @@ export async function handleApiRequest(
     }
 
     if (ctx.method === "PUT" && pathname === "/api/settings") {
-      const payload = (ctx.body ?? {}) as Partial<VaultSettings>;
+      const payload = (ctx.body ?? {}) as Partial<VaultSettings> & {
+        applyPreviewBgToAll?: boolean;
+      };
       return {
         status: 200,
         body: ctx.vault.updateSettings(payload),
@@ -194,6 +196,7 @@ export async function handleApiRequest(
       const slug = thumbnailMatch[1];
       let webpBuffer: Buffer | null = null;
 
+      let capturedBg: PreviewBackground | undefined;
       if (Buffer.isBuffer(ctx.body)) {
         webpBuffer = ctx.body;
       } else if (ctx.body && typeof ctx.body === "object") {
@@ -201,7 +204,11 @@ export async function handleApiRequest(
           image?: unknown;
           dataUrl?: unknown;
           base64?: unknown;
+          bg?: unknown;
         };
+        if (payload.bg === "dark" || payload.bg === "light") {
+          capturedBg = payload.bg;
+        }
         const raw =
           typeof payload.image === "string"
             ? payload.image
@@ -223,7 +230,7 @@ export async function handleApiRequest(
         };
       }
 
-      const updated = ctx.vault.saveThumbnail(slug, webpBuffer);
+      const updated = ctx.vault.saveThumbnail(slug, webpBuffer, capturedBg);
       if (!updated) {
         return { status: 404, body: { error: "Componente não encontrado" } };
       }
@@ -235,6 +242,8 @@ export async function handleApiRequest(
           slug: updated.meta.slug,
           hasThumbnail: updated.hasThumbnail,
           updatedAt: updated.meta.updatedAt,
+          thumbnailUpdatedAt:
+            updated.meta.thumbnailUpdatedAt ?? updated.meta.updatedAt,
           component: updated,
         },
       };

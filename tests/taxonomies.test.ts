@@ -9,7 +9,10 @@ import {
   computeCatalogFacets,
   filterAndSortCatalog,
 } from "../src/lib/catalog-filters";
-import { DEFAULT_USER_TAGS } from "../src/lib/tags";
+import {
+  DEFAULT_USER_TAGS,
+  buildProjectTree,
+} from "../src/lib/tags";
 
 describe("Unified Tags, Hierarchical Projects & Combined Catalog Filters", () => {
   let rootDir: string;
@@ -263,5 +266,70 @@ describe("Unified Tags, Hierarchical Projects & Combined Catalog Filters", () =>
       sortBy: "recent",
     });
     expect(combined.map((r) => r.component.meta.name)).toEqual(["Alpha Hero"]);
+  });
+
+  it("preserves custom project/subfolder order on reorder and moves subfolders across projects", async () => {
+    const logger = createLogger(logsDir);
+    const vault = createVaultStorage(libraryDir, logger);
+
+    const comp = vault.saveComponent({
+      name: "Drag Card",
+      collections: ["Alpha/Sub1"],
+      files: { "Component.tsx": "export default function DragCard() { return <div />; }" },
+    });
+
+    await handleApiRequest({
+      method: "PUT",
+      url: "/api/taxonomies",
+      body: { action: "add", kind: "project", name: "Alpha/Sub2" },
+      vault,
+      logger,
+    });
+    await handleApiRequest({
+      method: "PUT",
+      url: "/api/taxonomies",
+      body: { action: "add", kind: "project", name: "Beta" },
+      vault,
+      logger,
+    });
+
+    // Reorder Beta above Alpha and Sub2 above Sub1
+    const reorderRes = await handleApiRequest({
+      method: "PUT",
+      url: "/api/taxonomies",
+      body: { projects: ["Beta", "Alpha", "Alpha/Sub2", "Alpha/Sub1"] },
+      vault,
+      logger,
+    });
+    expect(reorderRes?.status).toBe(200);
+
+    const reloaded = createVaultStorage(libraryDir, logger);
+    const tree1 = buildProjectTree(reloaded.getTaxonomies().projects);
+    expect(tree1.map((n) => n.path)).toEqual(["Beta", "Alpha"]);
+    expect(tree1[1].subfolders.map((s) => s.path)).toEqual([
+      "Alpha/Sub2",
+      "Alpha/Sub1",
+    ]);
+
+    // Move Alpha/Sub1 into Beta/Sub1
+    const moveRes = await handleApiRequest({
+      method: "PUT",
+      url: "/api/taxonomies",
+      body: {
+        action: "move",
+        kind: "project",
+        from: "Alpha/Sub1",
+        to: "Beta/Sub1",
+        orderedProjects: ["Beta", "Beta/Sub1", "Alpha", "Alpha/Sub2"],
+      },
+      vault: reloaded,
+      logger,
+    });
+    expect(moveRes?.status).toBe(200);
+    expect(reloaded.getComponent(comp.meta.slug)?.meta.collections).toEqual(["Beta/Sub1"]);
+
+    const tree2 = buildProjectTree(reloaded.getTaxonomies().projects);
+    expect(tree2[0].subfolders.map((s) => s.path)).toEqual(["Beta/Sub1"]);
+    expect(tree2[1].subfolders.map((s) => s.path)).toEqual(["Alpha/Sub2"]);
   });
 });

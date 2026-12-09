@@ -5,7 +5,9 @@ import {
   Check,
   Code2,
   Copy,
+  FolderKanban,
   FolderMinus,
+  FolderPlus,
   Laptop,
   Layers,
   Pencil,
@@ -44,6 +46,7 @@ import {
   AUTO_CAPTURE_DONE_MSG,
   CAPTURE_REQUEST_MSG,
   CAPTURE_RESULT_MSG,
+  THUMBNAIL_LAYOUT_VERSION,
   type AutoCaptureDoneMessage,
   type CaptureResultMessage,
 } from "./lib/thumbnail";
@@ -227,8 +230,16 @@ export function App() {
       });
 
       for (const { component } of data.items) {
+        const needsBgRecapture =
+          component.hasThumbnail &&
+          (component.meta.capturedPreviewBg
+            ? component.meta.capturedPreviewBg !== component.meta.defaultPreviewBg
+            : component.meta.defaultPreviewBg !== "dark");
+        const needsVersionRecapture =
+          component.hasThumbnail &&
+          (component.meta.thumbnailVersion ?? 1) < THUMBNAIL_LAYOUT_VERSION;
         if (
-          !component.hasThumbnail &&
+          (!component.hasThumbnail || needsBgRecapture || needsVersionRecapture) &&
           !attemptedAutoThumbRef.current.has(component.meta.slug)
         ) {
           enqueueThumbnailCapture(component.meta.slug, component.meta.defaultPreviewBg);
@@ -295,7 +306,14 @@ export function App() {
                       hasThumbnail: true,
                       meta: {
                         ...item.component.meta,
-                        updatedAt: data.updatedAt ?? item.component.meta.updatedAt,
+                        thumbnailUpdatedAt:
+                          data.thumbnailUpdatedAt ??
+                          data.updatedAt ??
+                          item.component.meta.thumbnailUpdatedAt,
+                        thumbnailVersion:
+                          data.thumbnailVersion ?? item.component.meta.thumbnailVersion,
+                        capturedPreviewBg:
+                          data.capturedPreviewBg ?? item.component.meta.capturedPreviewBg,
                       },
                     },
                   }
@@ -313,7 +331,7 @@ export function App() {
       ) {
         pendingManualCaptureIdRef.current = null;
         if (data.ok) {
-          const nextUpdatedAt = data.updatedAt;
+          const nextThumbAt = data.thumbnailUpdatedAt ?? data.updatedAt;
           setItems((prev) =>
             prev.map((item) =>
               item.component.meta.slug === data.slug
@@ -324,7 +342,10 @@ export function App() {
                       hasThumbnail: true,
                       meta: {
                         ...item.component.meta,
-                        updatedAt: nextUpdatedAt ?? item.component.meta.updatedAt,
+                        thumbnailUpdatedAt:
+                          nextThumbAt ?? item.component.meta.thumbnailUpdatedAt,
+                        capturedPreviewBg:
+                          data.capturedPreviewBg ?? item.component.meta.capturedPreviewBg,
                       },
                     },
                   }
@@ -338,7 +359,9 @@ export function App() {
                   hasThumbnail: true,
                   meta: {
                     ...prev.meta,
-                    updatedAt: nextUpdatedAt ?? prev.meta.updatedAt,
+                    thumbnailUpdatedAt: nextThumbAt ?? prev.meta.thumbnailUpdatedAt,
+                    capturedPreviewBg:
+                      data.capturedPreviewBg ?? prev.meta.capturedPreviewBg,
                   },
                 }
               : prev
@@ -494,7 +517,9 @@ export function App() {
     }
   }, []);
 
-  const handleUpdateSettings = async (partial: Partial<VaultSettings>) => {
+  const handleUpdateSettings = async (
+    partial: Partial<VaultSettings> & { applyPreviewBgToAll?: boolean }
+  ) => {
     const res = await fetch("/api/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -505,6 +530,11 @@ export function App() {
     setSettings(updated);
     if (partial.defaultSortBy !== undefined) {
       setSortBy(updated.defaultSortBy);
+    }
+    if (partial.defaultPreviewBg !== undefined) {
+      setCaptureQueue([]);
+      attemptedAutoThumbRef.current.clear();
+      await fetchCatalog(query);
     }
   };
 
@@ -534,6 +564,7 @@ export function App() {
     setIframeKey((k) => k + 1);
     await fetchCatalog(query);
   };
+
 
   const toggleFavorite = async (slug: string) => {
     const res = await fetch(`/api/components/${encodeURIComponent(slug)}/favorite`, {
@@ -602,6 +633,7 @@ export function App() {
     await fetchCatalog(query);
   };
 
+
   const handleRenameProjectPath = async (from: string, to: string) => {
     const res = await fetch("/api/taxonomies", {
       method: "PUT",
@@ -619,6 +651,47 @@ export function App() {
       selectedProjectPath.startsWith(`${from}/`)
     ) {
       setSelectedProjectPath(`${to}/${selectedProjectPath.slice(from.length + 1)}`);
+    }
+    await fetchCatalog(query);
+  };
+
+
+  const handleReorderProjects = async (orderedProjects: string[]) => {
+    const res = await fetch("/api/taxonomies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projects: orderedProjects }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { taxonomies: unknown };
+    setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+  };
+
+  const handleMoveSubfolder = async (
+    from: string,
+    to: string,
+    orderedProjects: string[]
+  ) => {
+    const res = await fetch("/api/taxonomies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "move",
+        kind: "project",
+        from,
+        to,
+        orderedProjects,
+      }),
+    });
+    const data = (await res.json()) as { taxonomies?: unknown; error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || "Falha ao mover subpasta.");
+    }
+    if (data.taxonomies) {
+      setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+    }
+    if (selectedProjectPath === from) {
+      setSelectedProjectPath(to);
     }
     await fetchCatalog(query);
   };
@@ -641,6 +714,7 @@ export function App() {
     );
     await fetchCatalog(query);
   };
+
 
   const handleToggleTagFilter = (tag: string) => {
     const k = tagKey(tag);
@@ -758,6 +832,7 @@ export function App() {
     await fetchCatalog(query);
   };
 
+
   const handleExpireTrash = (trashId: string) => {
     setUndoItems((prev) => prev.filter((item) => item.trashId !== trashId));
     void fetch(`/api/trash/${encodeURIComponent(trashId)}`, {
@@ -778,6 +853,7 @@ export function App() {
     if (!res.ok) return;
     await fetchCatalog(query);
   };
+
 
   const handleBulkExport = async () => {
     const slugs = Array.from(selectedSlugs);
@@ -918,6 +994,8 @@ export function App() {
           }
           onAddProjectPath={handleAddProjectPath}
           onRenameProjectPath={handleRenameProjectPath}
+          onReorderProjects={handleReorderProjects}
+          onMoveSubfolder={handleMoveSubfolder}
           onRequestDeleteProject={handleRequestDeleteProject}
           onRequestDeleteSubfolder={handleRequestDeleteSubfolder}
         />
@@ -992,15 +1070,38 @@ export function App() {
             {filteredItems.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center space-y-3">
                 <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300">
-                  Nenhum componente encontrado para os filtros aplicados.
+                  {selectedProjectPath
+                    ? `Nenhum componente vinculado a "${selectedProjectPath.replace("/", " / ")}" ainda.`
+                    : "Nenhum componente encontrado para os filtros aplicados."}
                 </p>
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
-                >
-                  Limpar filtros
-                </button>
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  {selectedProjectPath && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBulkAssignState({
+                          kind: "link-existing",
+                          projectPath: selectedProjectPath,
+                        })
+                      }
+                      className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>Vincular componentes existentes</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                      selectedProjectPath
+                        ? "border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        : "bg-indigo-600 hover:bg-indigo-500 text-white"
+                    }`}
+                  >
+                    Limpar filtros
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
@@ -1064,7 +1165,13 @@ export function App() {
                       )}
 
                       {/* Card Preview Box */}
-                      <div className="aspect-[16/10] bg-zinc-100 dark:bg-zinc-950 relative overflow-hidden flex items-center justify-center">
+                      <div
+                        className={`aspect-[16/10] relative overflow-hidden flex items-center justify-center ${
+                          meta.defaultPreviewBg === "light"
+                            ? "bg-white text-zinc-900"
+                            : "bg-zinc-950 text-zinc-100"
+                        }`}
+                      >
                         {showLiveAutoDemo ? (
                           <ScaledIframePreview
                             title={`AutoDemo ${meta.name}`}
@@ -1072,7 +1179,9 @@ export function App() {
                           />
                         ) : component.hasThumbnail ? (
                           <img
-                            src={`/api/thumbnails/${meta.slug}?v=${encodeURIComponent(meta.updatedAt)}`}
+                            src={`/api/thumbnails/${meta.slug}?v=${encodeURIComponent(
+                              meta.thumbnailUpdatedAt ?? meta.updatedAt
+                            )}`}
                             alt={meta.name}
                             className="w-full h-full object-cover"
                           />
@@ -1104,6 +1213,21 @@ export function App() {
                                 <FolderMinus className="w-3.5 h-3.5" />
                               </button>
                             )}
+                            <button
+                              type="button"
+                              title="Vincular ou remover de projetos e subpastas"
+                              aria-label={`Projetos de ${meta.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setBulkAssignState({
+                                  kind: "projects",
+                                  slugs: [meta.slug],
+                                });
+                              }}
+                              className="p-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                            >
+                              <FolderKanban className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               title="Editar componente direto sem abrir preview"
@@ -1279,6 +1403,19 @@ export function App() {
                     }`}
                   />
                   <span>{activeComponent.meta.favorite ? "Favorito" : "Favoritar"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBulkAssignState({
+                      kind: "projects",
+                      slugs: [activeComponent.meta.slug],
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderKanban className="w-3.5 h-3.5" />
+                  <span>Projetos</span>
                 </button>
                 <button
                   type="button"
