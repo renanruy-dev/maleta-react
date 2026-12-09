@@ -1,0 +1,20 @@
+{
+  "slug": "botao-switch-react",
+  "name": "botão switch react",
+  "description": "",
+  "category": "Geral",
+  "tags": [],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [],
+  "styling": [],
+  "createdAt": "2026-12-09T14:13:17.092Z",
+  "updatedAt": "2026-12-09T14:13:17.092Z",
+  "thumbnailUpdatedAt": "2026-12-09T14:48:14.024Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}

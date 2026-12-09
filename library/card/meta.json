@@ -1,0 +1,26 @@
+{
+  "slug": "card",
+  "name": "Card",
+  "description": "",
+  "category": "Cards",
+  "tags": [
+    "Cards"
+  ],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [
+    "framer-motion"
+  ],
+  "styling": [
+    "tailwind"
+  ],
+  "createdAt": "2026-12-09T15:30:52.198Z",
+  "updatedAt": "2026-12-09T15:30:52.198Z",
+  "thumbnailUpdatedAt": "2026-12-09T15:30:55.642Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}

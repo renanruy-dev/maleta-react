@@ -236,7 +236,7 @@ export function PropsAndDemoTab({ component, onSaved }: PropsAndDemoTabProps) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4">
         {/* Left: defaultProps Editor */}
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-4 space-y-3">
           <div className="flex items-center justify-between">

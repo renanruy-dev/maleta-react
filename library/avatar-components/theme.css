@@ -1,0 +1,138 @@
+@theme {
+  /* FONT SIZE */
+  --text-xs: calc(var(--spacing) * 3);
+  --text-xs--line-height: calc(var(--spacing) * 4.5);
+
+  --text-sm: calc(var(--spacing) * 3.5);
+  --text-sm--line-height: calc(var(--spacing) * 5);
+
+  --text-md: calc(var(--spacing) * 4);
+  --text-md--line-height: calc(var(--spacing) * 6);
+
+  --text-lg: calc(var(--spacing) * 4.5);
+  --text-lg--line-height: calc(var(--spacing) * 7);
+
+  --text-xl: calc(var(--spacing) * 5);
+  --text-xl--line-height: calc(var(--spacing) * 7.5);
+
+  --text-display-xs: calc(var(--spacing) * 6);
+  --text-display-xs--line-height: calc(var(--spacing) * 8);
+
+  --text-display-sm: calc(var(--spacing) * 7.5);
+  --text-display-sm--line-height: calc(var(--spacing) * 9.5);
+
+  --text-display-md: calc(var(--spacing) * 9);
+  --text-display-md--line-height: calc(var(--spacing) * 11);
+  --text-display-md--letter-spacing: -0.72px;
+
+  --text-display-xl: calc(var(--spacing) * 15);
+  --text-display-xl--line-height: calc(var(--spacing) * 18);
+  --text-display-xl--letter-spacing: -1.2px;
+
+  /* BASE BRAND */
+  --color-brand-50: rgb(249 245 255);
+  --color-brand-200: rgb(233 215 254);
+  --color-brand-500: rgb(158 119 237);
+  --color-brand-600: rgb(127 86 217);
+  --color-brand-700: rgb(105 65 198);
+
+  /* LIGHT MODE TOKENS */
+  --color-utility-blue-500: var(--color-blue-500);
+  --color-utility-neutral-300: var(--color-neutral-300);
+
+  --color-text-primary: var(--color-neutral-900);
+  --color-text-secondary: var(--color-neutral-700);
+  --color-text-tertiary: var(--color-neutral-600);
+  --color-text-quaternary: var(--color-neutral-500);
+
+  --color-border-primary: var(--color-neutral-300);
+  --color-border-secondary: var(--color-neutral-200);
+  --color-border-secondary_alt: rgb(0 0 0 / 0.1);
+  --color-border-brand: var(--color-brand-500);
+
+  --color-fg-quaternary: var(--color-neutral-400);
+  --color-fg-quaternary_hover: var(--color-neutral-500);
+  --color-fg-success-secondary: var(--color-green-500);
+  --color-fg-error-primary: var(--color-red-600);
+
+  --color-bg-primary: var(--color-white);
+  --color-bg-primary_hover: var(--color-neutral-50);
+  --color-bg-secondary: var(--color-neutral-50);
+  --color-bg-tertiary: var(--color-neutral-100);
+
+  --color-focus-ring: var(--color-brand-500);
+
+  /* TAILWIND PROPERTY MAPPINGS */
+  --background-color-primary: var(--color-bg-primary);
+  --background-color-primary_hover: var(--color-bg-primary_hover);
+  --background-color-secondary: var(--color-bg-secondary);
+  --background-color-tertiary: var(--color-bg-tertiary);
+
+  --text-color-primary: var(--color-text-primary);
+  --text-color-secondary: var(--color-text-secondary);
+  --text-color-tertiary: var(--color-text-tertiary);
+  --text-color-quaternary: var(--color-text-quaternary);
+
+  --border-color-primary: var(--color-border-primary);
+  --border-color-secondary: var(--color-border-secondary);
+  --border-color-secondary_alt: var(--color-border-secondary_alt);
+
+  --ring-color-bg-primary: var(--color-bg-primary);
+  --ring-color-primary: var(--color-border-primary);
+  --ring-color-secondary: var(--color-border-secondary);
+  --ring-color-secondary_alt: var(--color-border-secondary_alt);
+
+  --outline-color-focus-ring: var(--color-focus-ring);
+}
+
+@layer base {
+  .dark,
+  .dark-mode {
+    --color-utility-blue-500: var(--color-blue-500);
+    --color-utility-neutral-300: var(--color-neutral-600);
+
+    --color-text-primary: rgb(247 247 247);
+    --color-text-secondary: rgb(206 207 210);
+    --color-text-tertiary: rgb(148 151 156);
+    --color-text-quaternary: rgb(148 151 156);
+
+    --color-border-primary: rgb(55 58 65);
+    --color-border-secondary: rgb(34 38 47);
+    --color-border-secondary_alt: rgb(34 38 47);
+
+    --color-fg-quaternary: rgb(133 136 142);
+    --color-fg-quaternary_hover: rgb(148 151 156);
+    --color-fg-success-secondary: var(--color-green-400);
+    --color-fg-error-primary: var(--color-red-500);
+
+    --color-bg-primary: rgb(12 14 18);
+    --color-bg-primary_hover: rgb(19 22 27);
+    --color-bg-secondary: rgb(19 22 27);
+    --color-bg-tertiary: rgb(34 38 47);
+
+    --background-color-primary: var(--color-bg-primary);
+    --background-color-primary_hover: var(--color-bg-primary_hover);
+    --background-color-secondary: var(--color-bg-secondary);
+    --background-color-tertiary: var(--color-bg-tertiary);
+
+    --text-color-primary: var(--color-text-primary);
+    --text-color-secondary: var(--color-text-secondary);
+    --text-color-tertiary: var(--color-text-tertiary);
+    --text-color-quaternary: var(--color-text-quaternary);
+
+    --border-color-primary: var(--color-border-primary);
+    --border-color-secondary: var(--color-border-secondary);
+    --border-color-secondary_alt: var(--color-border-secondary_alt);
+
+    --ring-color-bg-primary: var(--color-bg-primary);
+    --ring-color-primary: var(--color-border-primary);
+    --ring-color-secondary: var(--color-border-secondary);
+    --ring-color-secondary_alt: var(--color-border-secondary_alt);
+  }
+}
+
+@utility transition-inherit-all {
+  transition-property: inherit;
+  transition-duration: inherit;
+  transition-timing-function: inherit;
+}

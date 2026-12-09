@@ -2,11 +2,17 @@ import type { ComponentRecord, PreviewBackground } from "../shared/types";
 
 export const CAPTURE_WIDTH = 1280;
 export const CAPTURE_HEIGHT = 800;
-export const THUMBNAIL_LAYOUT_VERSION = 2;
+export const THUMBNAIL_LAYOUT_VERSION = 3;
 
 export const CAPTURE_REQUEST_MSG = "vault:capture-thumbnail";
 export const CAPTURE_RESULT_MSG = "vault:capture-result";
 export const AUTO_CAPTURE_DONE_MSG = "vault:auto-capture-done";
+export const AUTODEMO_READY_MSG = "vault:autodemo-ready";
+
+export interface AutoDemoReadyMessage {
+  type: typeof AUTODEMO_READY_MSG;
+  slug: string;
+}
 
 export interface CaptureRequestMessage {
   type: typeof CAPTURE_REQUEST_MSG;

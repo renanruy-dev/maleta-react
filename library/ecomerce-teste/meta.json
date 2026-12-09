@@ -1,0 +1,22 @@
+{
+  "slug": "ecomerce-teste",
+  "name": "ecomerce teste",
+  "description": "",
+  "category": "Geral",
+  "tags": [],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [],
+  "styling": [
+    "tailwind"
+  ],
+  "createdAt": "2026-12-09T15:23:03.840Z",
+  "updatedAt": "2026-12-09T15:23:03.840Z",
+  "thumbnailUpdatedAt": "2026-12-09T15:23:08.708Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}

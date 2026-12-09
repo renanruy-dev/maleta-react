@@ -2,6 +2,19 @@ import type React from "react";
 import { transform } from "sucrase";
 import { isCssModuleFile, isPlainCssFile, transformCssModule } from "./css-modules";
 
+const CLASSNAME_UTILS_ALIASES = [
+  "@/lib/utils",
+  "@/utils/cn",
+  "@/utils/cx",
+  "@/lib/cn",
+  "@/lib/cx",
+  "~/lib/utils",
+  "~/utils/cn",
+  "~/utils/cx",
+  "~/lib/cn",
+  "~/lib/cx",
+] as const;
+
 export const LOCAL_PACKAGE_NAMES = new Set([
   "react",
   "react/jsx-runtime",
@@ -12,7 +25,7 @@ export const LOCAL_PACKAGE_NAMES = new Set([
   "framer-motion",
   "clsx",
   "tailwind-merge",
-  "@/lib/utils",
+  ...CLASSNAME_UTILS_ALIASES,
 ]);
 
 const JS_RESERVED_WORDS = new Set([
@@ -639,6 +652,13 @@ async function ensureLocalModuleShims(): Promise<Record<string, string>> {
       (jsxRuntimeMod as Record<string, unknown>).jsx,
   };
 
+  const classnameUtilsMod = {
+    ...utilsMod,
+    cn: utilsMod.sandboxCn ?? utilsMod.cn,
+    cx: utilsMod.sandboxCn ?? utilsMod.cn,
+    sortCx: utilsMod.sortCx ?? (<T>(classes: T): T => classes),
+  };
+
   const registry: Record<string, unknown> = {
     react: reactMod,
     "react/jsx-runtime": jsxRuntimeResolved,
@@ -649,8 +669,11 @@ async function ensureLocalModuleShims(): Promise<Record<string, string>> {
     "framer-motion": framerMotionMod,
     clsx: clsxMod,
     "tailwind-merge": tailwindMergeMod,
-    "@/lib/utils": utilsMod,
   };
+
+  for (const alias of CLASSNAME_UTILS_ALIASES) {
+    registry[alias] = classnameUtilsMod;
+  }
 
   win[MODULE_REGISTRY_KEY] = registry;
 

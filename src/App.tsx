@@ -44,10 +44,12 @@ import {
 } from "./lib/tags";
 import {
   AUTO_CAPTURE_DONE_MSG,
+  AUTODEMO_READY_MSG,
   CAPTURE_REQUEST_MSG,
   CAPTURE_RESULT_MSG,
   THUMBNAIL_LAYOUT_VERSION,
   type AutoCaptureDoneMessage,
+  type AutoDemoReadyMessage,
   type CaptureResultMessage,
 } from "./lib/thumbnail";
 import {
@@ -134,6 +136,9 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
+  const [readyAutoDemoSlug, setReadyAutoDemoSlug] = useState<string | null>(null);
+  const hoveredSlugRef = useRef<string | null>(null);
+  hoveredSlugRef.current = hoveredSlug;
   const hoverTimerRef = useRef<number | null>(null);
 
   const [activeComponent, setActiveComponent] = useState<ComponentRecord | null>(null);
@@ -287,9 +292,17 @@ export function App() {
       if (event.origin !== window.location.origin) return;
       const data = event.data as
         | AutoCaptureDoneMessage
+        | AutoDemoReadyMessage
         | CaptureResultMessage
         | null;
       if (!data || typeof data !== "object") return;
+
+      if (data.type === AUTODEMO_READY_MSG) {
+        if (data.slug === hoveredSlugRef.current) {
+          setReadyAutoDemoSlug(data.slug);
+        }
+        return;
+      }
 
       if (data.type === AUTO_CAPTURE_DONE_MSG) {
         setCaptureQueue((prev) =>
@@ -476,6 +489,7 @@ export function App() {
     if (selectionMode) return;
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
+      setReadyAutoDemoSlug((prev) => (prev === slug ? prev : null));
       setHoveredSlug(slug);
     }, 180);
   };
@@ -483,6 +497,7 @@ export function App() {
   const handleCardMouseLeave = () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     setHoveredSlug(null);
+    setReadyAutoDemoSlug(null);
   };
 
   const copyText = async (key: string, value: string) => {
@@ -1126,7 +1141,7 @@ export function App() {
                       key={meta.slug}
                       onMouseEnter={() => handleCardMouseEnter(meta.slug)}
                       onMouseLeave={handleCardMouseLeave}
-                      onClick={() => {
+                      onClick={(e) => {
                         if (selectionMode) {
                           setSelectedSlugs((prev) => {
                             const next = new Set(prev);
@@ -1137,11 +1152,12 @@ export function App() {
                             }
                             return next;
                           });
+                          return;
                         }
+                        if ((e.target as HTMLElement).closest("button")) return;
+                        openComponentModal(component);
                       }}
-                      className={`group relative rounded-2xl border bg-white dark:bg-zinc-900/70 overflow-hidden transition-all duration-200 ${
-                        selectionMode ? "cursor-pointer" : ""
-                      } ${
+                      className={`group relative rounded-2xl border bg-white dark:bg-zinc-900/70 overflow-hidden transition-all duration-200 cursor-pointer ${
                         isSelectedCard
                           ? "border-indigo-500 ring-2 ring-indigo-500/30 shadow-lg"
                           : isHovered
@@ -1172,12 +1188,7 @@ export function App() {
                             : "bg-zinc-950 text-zinc-100"
                         }`}
                       >
-                        {showLiveAutoDemo ? (
-                          <ScaledIframePreview
-                            title={`AutoDemo ${meta.name}`}
-                            src={`/sandbox/${meta.slug}?mode=autodemo&bg=${meta.defaultPreviewBg}`}
-                          />
-                        ) : component.hasThumbnail ? (
+                        {component.hasThumbnail ? (
                           <img
                             src={`/api/thumbnails/${meta.slug}?v=${encodeURIComponent(
                               meta.thumbnailUpdatedAt ?? meta.updatedAt
@@ -1196,9 +1207,22 @@ export function App() {
                           </div>
                         )}
 
+                        {showLiveAutoDemo && (
+                          <div
+                            className={`absolute inset-0 transition-opacity duration-200 pointer-events-none ${
+                              readyAutoDemoSlug === meta.slug ? "opacity-100" : "opacity-0"
+                            }`}
+                          >
+                            <ScaledIframePreview
+                              title={`AutoDemo ${meta.name}`}
+                              src={`/sandbox/${meta.slug}?mode=autodemo&bg=${meta.defaultPreviewBg}`}
+                            />
+                          </div>
+                        )}
+
                         {/* Expanded Hover Action Overlay */}
                         {isHovered && (
-                          <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent flex items-center justify-end gap-2">
+                          <div className="absolute inset-x-0 bottom-0 z-10 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent flex items-center justify-end gap-2">
                             {selectedProjectPath && (
                               <button
                                 type="button"
@@ -1343,19 +1367,19 @@ export function App() {
       {/* Large Component Modal */}
       {activeComponent && (
         <div
-          className={`fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6 ${
+          className={`fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 ${
             optimized ? "" : "animate-vault-backdrop"
           }`}
           onClick={() => setActiveComponent(null)}
         >
           <div
-            className={`w-full max-w-6xl max-h-[92vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl flex flex-col overflow-hidden ${
+            className={`w-full max-w-[1440px] h-[90vh] max-h-[92vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl flex flex-col overflow-hidden ${
               optimized ? "" : "animate-vault-modal"
             }`}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
+            <div className="shrink-0 px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4 flex-wrap sm:flex-nowrap">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-lg font-bold">{activeComponent.meta.name}</h2>
@@ -1452,8 +1476,12 @@ export function App() {
               </div>
             </div>
 
-            {/* Interactive Preview Stage Toolbar */}
-            <div className="px-6 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 flex items-center justify-between flex-wrap gap-3">
+            {/* Two-Column Body: Preview on Left, Details/Code on Right */}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+              {/* Left Column: Interactive Preview Stage */}
+              <div className="lg:w-[54%] xl:w-[56%] flex flex-col min-h-[320px] lg:min-h-0 min-w-0 bg-zinc-100/80 dark:bg-zinc-900/40 border-b lg:border-b-0 lg:border-r border-zinc-200 dark:border-zinc-800">
+                {/* Interactive Preview Stage Toolbar */}
+                <div className="shrink-0 px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-900/70 flex items-center justify-between flex-wrap gap-2">
               {/* Viewport Controls */}
               <div className="flex items-center gap-1 bg-zinc-200/70 dark:bg-zinc-800 p-1 rounded-lg text-xs">
                 <button
@@ -1555,80 +1583,81 @@ export function App() {
               </div>
             </div>
 
-            {/* Live Component Stage */}
-            <div className="bg-zinc-100 dark:bg-zinc-900/40 p-4 flex justify-center border-b border-zinc-200 dark:border-zinc-800">
-              <div
-                className={`${viewportWidthClass} h-64 rounded-xl overflow-hidden border border-zinc-300 dark:border-zinc-800 transition-all duration-200`}
-              >
-                <iframe
-                  ref={modalIframeRef}
-                  key={`${activeComponent.meta.slug}-${previewBg}-${iframeKey}`}
-                  title={`Preview ${activeComponent.meta.name}`}
-                  src={`/sandbox/${activeComponent.meta.slug}?mode=interactive&bg=${previewBg}`}
-                  className="w-full h-full border-0"
-                />
+                {/* Live Component Stage */}
+                <div className="flex-1 min-h-0 p-4 flex items-stretch overflow-auto">
+                  <div
+                    className={`${viewportWidthClass} mx-auto h-full min-h-[280px] shrink-0 rounded-xl overflow-hidden border border-zinc-300/90 dark:border-zinc-800 shadow-sm transition-all duration-200`}
+                  >
+                    <iframe
+                      ref={modalIframeRef}
+                      key={`${activeComponent.meta.slug}-${previewBg}-${iframeKey}`}
+                      title={`Preview ${activeComponent.meta.name}`}
+                      src={`/sandbox/${activeComponent.meta.slug}?mode=interactive&bg=${previewBg}`}
+                      className="w-full h-full border-0"
+                    />
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {/* Bottom Tabs */}
-            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              <div className="px-6 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2 text-xs font-medium">
-                  <button
-                    type="button"
-                    onClick={() => setModalTab("code")}
-                    className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer ${
-                      modalTab === "code"
-                        ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                        : "opacity-70 hover:opacity-100"
-                    }`}
-                  >
-                    <Code2 className="w-3.5 h-3.5" /> Código
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModalTab("prompt")}
-                    className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer ${
-                      modalTab === "prompt"
-                        ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                        : "opacity-70 hover:opacity-100"
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" /> Prompt
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModalTab("props")}
-                    className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                      modalTab === "props"
-                        ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                        : "opacity-70 hover:opacity-100"
-                    }`}
-                  >
-                    Props & Auto-Demo
-                  </button>
+              {/* Right Column: Tabs & Content */}
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-white dark:bg-zinc-950">
+                <div className="shrink-0 px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("code")}
+                      className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer ${
+                        modalTab === "code"
+                          ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
+                          : "opacity-70 hover:opacity-100"
+                      }`}
+                    >
+                      <Code2 className="w-3.5 h-3.5" /> Código
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("prompt")}
+                      className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer ${
+                        modalTab === "prompt"
+                          ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
+                          : "opacity-70 hover:opacity-100"
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> Prompt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("props")}
+                      className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                        modalTab === "props"
+                          ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
+                          : "opacity-70 hover:opacity-100"
+                      }`}
+                    >
+                      Props & Auto-Demo
+                    </button>
+                  </div>
+
+                  {activeComponent.meta.dependencies.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyText(
+                          "deps",
+                          buildInstallCommand(activeComponent.meta.dependencies)
+                        )
+                      }
+                      className="text-xs px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-800 font-mono hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer max-w-full truncate"
+                    >
+                      {copiedTarget === "deps"
+                        ? "Comando copiado!"
+                        : buildInstallCommand(activeComponent.meta.dependencies)}
+                    </button>
+                  )}
                 </div>
 
-                {activeComponent.meta.dependencies.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText(
-                        "deps",
-                        buildInstallCommand(activeComponent.meta.dependencies)
-                      )
-                    }
-                    className="text-xs px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-800 font-mono hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
-                  >
-                    {copiedTarget === "deps"
-                      ? "Comando copiado!"
-                      : buildInstallCommand(activeComponent.meta.dependencies)}
-                  </button>
-                )}
-              </div>
-
-              {/* Tab Content */}
-              <div className="flex-1 overflow-auto p-6">
+                {/* Tab Content */}
+                <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-5">
                 {modalTab === "code" && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1761,6 +1790,7 @@ export function App() {
                     onSaved={(updated) => void handlePropsDemoSaved(updated)}
                   />
                 )}
+                </div>
               </div>
             </div>
           </div>

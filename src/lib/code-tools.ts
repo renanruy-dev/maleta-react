@@ -37,6 +37,7 @@ function normalizePackageName(specifier: string): string | null {
     specifier.startsWith(".") ||
     specifier.startsWith("/") ||
     specifier.startsWith("@/") ||
+    specifier.startsWith("~/") ||
     specifier.startsWith("node:")
   ) {
     return null;

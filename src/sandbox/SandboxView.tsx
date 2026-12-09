@@ -3,6 +3,7 @@ import tailwindBrowserUrl from "@tailwindcss/browser?url";
 import type { ComponentRecord, PreviewBackground } from "../shared/types";
 import {
   AUTO_CAPTURE_DONE_MSG,
+  AUTODEMO_READY_MSG,
   CAPTURE_HEIGHT,
   CAPTURE_REQUEST_MSG,
   CAPTURE_RESULT_MSG,
@@ -11,36 +12,9 @@ import {
   captureElementToWebp,
   uploadThumbnail,
 } from "../lib/thumbnail";
+import { computeFitScale, measureVisualBounds } from "../lib/sandbox-scale";
+import { isTailwindCssBlock, prepareTailwindCssForBrowser } from "./css-modules";
 import { loadComponentRuntime } from "./runtime-bundler";
-
-function isTransparentBox(el: HTMLElement): boolean {
-  const style = window.getComputedStyle(el);
-  const bg = style.backgroundColor;
-  const hasBg = Boolean(bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)");
-  const hasBgImage = Boolean(style.backgroundImage && style.backgroundImage !== "none");
-  const hasBorder =
-    parseFloat(style.borderTopWidth) > 0 ||
-    parseFloat(style.borderRightWidth) > 0 ||
-    parseFloat(style.borderBottomWidth) > 0 ||
-    parseFloat(style.borderLeftWidth) > 0;
-  const hasShadow = Boolean(style.boxShadow && style.boxShadow !== "none");
-  return !hasBg && !hasBgImage && !hasBorder && !hasShadow;
-}
-
-function findVisualTargetElement(container: HTMLElement): HTMLElement {
-  let current: HTMLElement = container;
-  while (current.children.length === 1) {
-    const onlyChild = current.children[0];
-    if (!(onlyChild instanceof HTMLElement)) break;
-    const hasDirectText = Array.from(current.childNodes).some(
-      (n) => n.nodeType === Node.TEXT_NODE && (n.textContent?.trim().length ?? 0) > 0
-    );
-    if (hasDirectText) break;
-    if (current !== container && !isTransparentBox(current)) break;
-    current = onlyChild;
-  }
-  return current;
-}
 
 type SandboxMode = "interactive" | "autodemo" | "capture";
 
@@ -156,19 +130,14 @@ export function SandboxView({ slug }: { slug: string }) {
     const contentEl = stageContentRef.current;
     if (!contentEl) return;
 
-    const targetEl = findVisualTargetElement(contentEl);
-    const rect = targetEl.getBoundingClientRect();
     const prevScale = fitScaleRef.current || 1;
-    const naturalW = rect.width / prevScale;
-    const naturalH = rect.height / prevScale;
+    const { width: naturalW, height: naturalH } = measureVisualBounds(
+      contentEl,
+      prevScale
+    );
     if (naturalW <= 0 || naturalH <= 0) return;
 
-    const targetW = CAPTURE_WIDTH * 0.8;
-    const targetH = CAPTURE_HEIGHT * 0.76;
-    const rawScale = Math.min(targetW / naturalW, targetH / naturalH);
-    const clamped = Math.min(3.0, Math.max(0.5, rawScale));
-    const rounded = Math.round(clamped * 1000) / 1000;
-
+    const rounded = computeFitScale(naturalW, naturalH);
     if (Math.abs(rounded - fitScaleRef.current) > 0.01) {
       fitScaleRef.current = rounded;
       setFitScale(rounded);
@@ -220,7 +189,12 @@ export function SandboxView({ slug }: { slug: string }) {
         for (const block of runtime.styles) {
           const styleEl = document.createElement("style");
           styleEl.dataset.vaultComponentStyle = block.fileName;
-          styleEl.textContent = block.css;
+          if (!block.isModule && isTailwindCssBlock(block.css)) {
+            styleEl.setAttribute("type", "text/tailwindcss");
+            styleEl.textContent = prepareTailwindCssForBrowser(block.css);
+          } else {
+            styleEl.textContent = block.css;
+          }
           document.head.appendChild(styleEl);
           injectedStyles.push(styleEl);
         }
@@ -287,6 +261,35 @@ export function SandboxView({ slug }: { slug: string }) {
       styleObs.disconnect();
     };
   }, [mode, LoadedComp, recomputeFitScale]);
+
+  // Notify parent when autodemo stage is styled, fitted, and ready to reveal
+  useEffect(() => {
+    if (mode !== "autodemo" || !LoadedComp || !record) return;
+    let cancelled = false;
+
+    const notifyReady = async () => {
+      if ("fonts" in document) {
+        await document.fonts.ready.catch(() => undefined);
+      }
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+      if (cancelled) return;
+      recomputeFitScale();
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+      if (!cancelled && window.parent !== window) {
+        window.parent.postMessage(
+          { type: AUTODEMO_READY_MSG, slug },
+          window.location.origin
+        );
+      }
+    };
+
+    void notifyReady();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, LoadedComp, record, slug, recomputeFitScale]);
 
   // Manual capture listener via same-origin postMessage from Modal stage
   useEffect(() => {

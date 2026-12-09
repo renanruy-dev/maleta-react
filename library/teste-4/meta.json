@@ -1,0 +1,25 @@
+{
+  "slug": "teste-4",
+  "name": "teste 4",
+  "description": "",
+  "category": "Geral",
+  "tags": [],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "previewFile": "Preview.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [
+    "motion"
+  ],
+  "styling": [
+    "tailwind"
+  ],
+  "createdAt": "2026-12-09T15:46:55.203Z",
+  "updatedAt": "2026-12-09T15:51:38.295Z",
+  "thumbnailUpdatedAt": "2026-12-09T15:51:39.851Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}

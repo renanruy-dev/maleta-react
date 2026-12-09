@@ -3,8 +3,11 @@ import {
   hashScope,
   isCssModuleFile,
   isPlainCssFile,
+  isTailwindCssBlock,
+  prepareTailwindCssForBrowser,
   transformCssModule,
 } from "../src/sandbox/css-modules";
+import { sandboxCn, sortCx } from "../src/lib/utils";
 import {
   buildExternalImportUrl,
   bundleComponentGraph,
@@ -245,5 +248,60 @@ describe("runtime-bundler pure graph compiler", () => {
         entryFile: "A.tsx",
       })
     ).toThrow(/Importação circular detectada: A\.tsx -> B\.tsx -> A\.tsx/);
+  });
+
+  it("maps common cn/cx utility aliases locally without external esm.sh fallback", () => {
+    const aliases = ["@/utils/cx", "@/utils/cn", "@/lib/cn", "~/lib/utils", "~/utils/cx"];
+    for (const alias of aliases) {
+      expect(isLocalPackage(alias)).toBe(true);
+    }
+
+    const result = bundleComponentGraph({
+      files: {
+        "Component.tsx": `
+          import { cx } from "@/utils/cx";
+          import { cn } from "~/lib/utils";
+          export default function Demo() {
+            return <div className={cx("p-2", cn("text-sm"))}>OK</div>;
+          }
+        `,
+      },
+      entryFile: "Component.tsx",
+      resolveLocalPackageUrl: (spec) => `blob:local/${spec}`,
+    });
+
+    expect(result.localPackages).toContain("@/utils/cx");
+    expect(result.localPackages).toContain("~/lib/utils");
+    expect(result.externalPackages).toEqual({});
+    expect(result.modules["Component.tsx"]).toContain("blob:local/@/utils/cx");
+    expect(result.modules["Component.tsx"]).toContain("blob:local/~/lib/utils");
+  });
+
+  it("preserves color + custom font-size classes with sandboxCn and prepares Tailwind @theme blocks", () => {
+    expect(sandboxCn("text-quaternary", "text-md font-semibold")).toBe(
+      "text-quaternary text-md font-semibold"
+    );
+    expect(sandboxCn("text-quaternary", "text-display-xs font-semibold")).toBe(
+      "text-quaternary text-display-xs font-semibold"
+    );
+    expect(sortCx({ root: "flex" })).toEqual({ root: "flex" });
+
+    const rawTheme = `
+      @import "tailwindcss";
+      @import "./theme.css";
+      @plugin "tailwindcss-animate";
+      @theme {
+        --text-md: 1rem;
+        --color-bg-tertiary: #f5f5f5;
+      }
+    `;
+    expect(isTailwindCssBlock(rawTheme)).toBe(true);
+    expect(isTailwindCssBlock(".card { color: red; }")).toBe(false);
+
+    const prepared = prepareTailwindCssForBrowser(rawTheme);
+    expect(prepared).toContain('@import "tailwindcss";');
+    expect(prepared).not.toContain('@import "./theme.css"');
+    expect(prepared).not.toContain("@plugin");
+    expect(prepared).toContain("--text-md: 1rem;");
   });
 });

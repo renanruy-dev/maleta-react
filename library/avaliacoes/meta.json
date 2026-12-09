@@ -1,0 +1,24 @@
+{
+  "slug": "avaliacoes",
+  "name": "Avaliações",
+  "description": "",
+  "category": "Geral",
+  "tags": [],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [
+    "lucide-react"
+  ],
+  "styling": [
+    "tailwind"
+  ],
+  "createdAt": "2026-12-09T15:24:51.693Z",
+  "updatedAt": "2026-12-09T15:24:51.693Z",
+  "thumbnailUpdatedAt": "2026-12-09T15:24:56.444Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}

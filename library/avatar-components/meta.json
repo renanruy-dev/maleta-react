@@ -1,0 +1,30 @@
+{
+  "slug": "avatar-components",
+  "name": "Avatar components",
+  "description": "Free and open-source React avatar components from Untitled UI styled with Tailwind CSS (@theme tokens).",
+  "category": "Geral",
+  "tags": [],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "previewFile": "Preview.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {
+    "size": "lg",
+    "status": "online",
+    "border": true
+  },
+  "dependencies": [
+    "lucide-react"
+  ],
+  "styling": [
+    "tailwind",
+    "css"
+  ],
+  "createdAt": "2026-12-09T14:30:18.314Z",
+  "updatedAt": "2026-12-09T15:30:00.000Z",
+  "thumbnailUpdatedAt": "2026-12-09T15:33:35.159Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}

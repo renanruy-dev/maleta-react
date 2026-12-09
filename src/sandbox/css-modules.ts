@@ -32,6 +32,26 @@ export function isPlainCssFile(fileName: string): boolean {
   return lower.endsWith(".css") && !lower.endsWith(".module.css");
 }
 
+const TAILWIND_DIRECTIVE_RE =
+  /(?:^|\s)@(?:theme|custom-variant|utility|variant|apply|source|plugin|import\s+["']tailwindcss)\b/m;
+
+/** Returns true when a plain CSS stylesheet uses Tailwind v4 directives such as @theme. */
+export function isTailwindCssBlock(css: string): boolean {
+  return TAILWIND_DIRECTIVE_RE.test(css);
+}
+
+/** Strips browser-unsupported @plugin/@import directives while keeping Tailwind CSS compilation intact. */
+export function prepareTailwindCssForBrowser(css: string): string {
+  return css
+    .replace(/^\s*@plugin\s+[^;]+;\s*$/gm, "/* plugin directive skipped in browser sandbox */")
+    .replace(/^\s*@import\s+["']([^"']+)["']\s*;\s*$/gm, (full, target: string) => {
+      if (target === "tailwindcss" || target.startsWith("tailwindcss/")) {
+        return full;
+      }
+      return `/* stylesheet import "${target}" skipped in browser sandbox */`;
+    });
+}
+
 export function hashScope(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i += 1) {

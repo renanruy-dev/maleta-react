@@ -1,0 +1,26 @@
+{
+  "slug": "teste-3",
+  "name": "teste 3",
+  "description": "",
+  "category": "Botões",
+  "tags": [
+    "Botões"
+  ],
+  "collections": [],
+  "favorite": false,
+  "entryFile": "Component.tsx",
+  "staticHoverOnly": false,
+  "defaultPreviewBg": "dark",
+  "defaultProps": {},
+  "dependencies": [
+    "framer-motion"
+  ],
+  "styling": [
+    "tailwind"
+  ],
+  "createdAt": "2026-12-09T15:21:30.026Z",
+  "updatedAt": "2026-12-09T15:21:30.026Z",
+  "thumbnailUpdatedAt": "2026-12-09T15:21:37.400Z",
+  "thumbnailVersion": 3,
+  "capturedPreviewBg": "dark"
+}
