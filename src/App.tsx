@@ -830,7 +830,7 @@ export function App() {
             <Layers className="w-7 h-7 animate-pulse" />
           </div>
           <div className="text-center space-y-1">
-            <p className="text-base font-bold tracking-tight">React Component Vault</p>
+            <p className="text-base font-bold tracking-tight">Maleta React</p>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Carregando biblioteca local...
             </p>
@@ -845,7 +845,7 @@ export function App() {
             <Layers className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-sm font-bold tracking-tight">React Component Vault</h1>
+            <h1 className="text-sm font-bold tracking-tight">Maleta React</h1>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
               Biblioteca local de componentes & prompts
             </p>

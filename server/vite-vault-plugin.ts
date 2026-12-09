@@ -192,11 +192,11 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
   return {
     name: "react-component-vault-api",
     configureServer(server) {
-      logger.info("SERVER:boot", "React Component Vault dev server iniciado na porta 5177");
+      logger.info("SERVER:boot", "Maleta React dev server iniciado na porta 5177");
       attachMiddleware(server.middlewares, server.httpServer);
     },
     configurePreviewServer(server) {
-      logger.info("SERVER:preview", "React Component Vault preview server iniciado na porta 5177");
+      logger.info("SERVER:preview", "Maleta React preview server iniciado na porta 5177");
       attachMiddleware(server.middlewares, server.httpServer);
     },
   };

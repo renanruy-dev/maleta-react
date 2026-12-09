@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Catálogo local-first de componentes React próprios com preview dinâmico, switch TSX/JSX e gestão de prompts.",
+  "description": "Maleta React — Catálogo local-first de componentes React com preview dinâmico, switch TSX/JSX, projetos hierárquicos, tags unificadas, gestão de prompts e backup em ZIP.",
   "scripts": {
     "dev": "vite --port 5177 --strictPort",
     "build": "tsc -b && vite build",

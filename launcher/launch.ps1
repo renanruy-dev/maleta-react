@@ -70,8 +70,8 @@ try {
 
   Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
   [System.Windows.MessageBox]::Show(
-    "Falha ao iniciar o React Component Vault. Verifique os detalhes com data e hora em:`n$ErrorLog",
-    "React Component Vault - Erro de Inicializacao",
+    "Falha ao iniciar a Maleta React. Verifique os detalhes com data e hora em:`n$ErrorLog",
+    "Maleta React - Erro de Inicializacao",
     "OK",
     "Error"
   ) | Out-Null

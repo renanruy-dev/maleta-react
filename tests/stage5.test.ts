@@ -108,7 +108,7 @@ describe("Stage 5 — Shutdown, Syntax Highlighting, Multi-File Copy & PWA", () 
       display: string;
       icons: Array<{ src: string }>;
     };
-    expect(manifest.name).toBe("React Component Vault");
+    expect(manifest.name).toBe("Maleta React");
     expect(manifest.display).toBe("standalone");
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
 

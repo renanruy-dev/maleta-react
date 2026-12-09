@@ -1,7 +1,7 @@
 {
-  "name": "React Component Vault",
-  "short_name": "Component Vault",
-  "description": "Catálogo local-first de componentes React próprios com preview dinâmico, switch TSX/JSX e gestão de prompts.",
+  "name": "Maleta React",
+  "short_name": "Maleta React",
+  "description": "Maleta React — Catálogo local-first de componentes React com preview interativo, switch TSX/JSX e gestão de prompts.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
