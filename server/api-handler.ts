@@ -1,7 +1,10 @@
+import type { VaultSettings } from "../src/shared/types";
 import type { VaultLogger } from "./logger";
 import {
   VaultValidationError,
+  type BulkUpdateInput,
   type SaveComponentInput,
+  type StageDeleteInput,
   type TaxonomyUpdateInput,
   type VaultStorage,
 } from "./vault";
@@ -17,7 +20,9 @@ export interface ApiRequestContext {
 
 export interface ApiResponsePayload {
   status: number;
-  body: unknown;
+  body?: unknown;
+  rawBody?: Buffer;
+  headers?: Record<string, string>;
 }
 
 export async function handleApiRequest(
@@ -42,9 +47,19 @@ export async function handleApiRequest(
       const q = parsed.searchParams.get("q") ?? "";
       const results = ctx.vault.searchComponents(q);
       const taxonomies = ctx.vault.getTaxonomies();
+      const settings = ctx.vault.getSettings();
       return {
         status: 200,
-        body: { items: results, taxonomies },
+        body: { items: results, taxonomies, settings },
+      };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/components/bulk") {
+      const payload = (ctx.body ?? {}) as BulkUpdateInput;
+      const result = ctx.vault.bulkUpdateComponents(payload);
+      return {
+        status: 200,
+        body: result,
       };
     }
 
@@ -64,6 +79,113 @@ export async function handleApiRequest(
           taxonomies,
           items: ctx.vault.searchComponents(""),
         },
+      };
+    }
+
+    if (ctx.method === "GET" && pathname === "/api/settings") {
+      return {
+        status: 200,
+        body: ctx.vault.getSettings(),
+      };
+    }
+
+    if (ctx.method === "PUT" && pathname === "/api/settings") {
+      const payload = (ctx.body ?? {}) as Partial<VaultSettings>;
+      return {
+        status: 200,
+        body: ctx.vault.updateSettings(payload),
+      };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/trash") {
+      const payload = (ctx.body ?? {}) as StageDeleteInput;
+      if (!payload || typeof payload !== "object" || !("kind" in payload)) {
+        return {
+          status: 400,
+          body: { error: "Tipo de exclusão ausente na requisição." },
+        };
+      }
+      const result = ctx.vault.stageDelete(payload);
+      return {
+        status: 200,
+        body: result,
+      };
+    }
+
+    const trashRestoreMatch = /^\/api\/trash\/([a-z0-9-]+)\/restore$/i.exec(pathname);
+    if (trashRestoreMatch && ctx.method === "POST") {
+      const restored = ctx.vault.restoreTrash(trashRestoreMatch[1]);
+      if (!restored) {
+        return {
+          status: 404,
+          body: { error: "Item de lixeira não encontrado ou já expurgado." },
+        };
+      }
+      return {
+        status: 200,
+        body: restored,
+      };
+    }
+
+    const trashSingleMatch = /^\/api\/trash\/([a-z0-9-]+)$/i.exec(pathname);
+    if (trashSingleMatch && ctx.method === "DELETE") {
+      const purged = ctx.vault.purgeTrash(trashSingleMatch[1]);
+      return {
+        status: 200,
+        body: { purged },
+      };
+    }
+
+    if (ctx.method === "GET" && pathname === "/api/backup") {
+      const zipBuf = ctx.vault.createBackupZip();
+      return {
+        status: 200,
+        rawBody: zipBuf,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": 'attachment; filename="vault-backup.zip"',
+        },
+      };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/export") {
+      const payload = (ctx.body ?? {}) as { slugs?: string[] };
+      const slugs = Array.isArray(payload.slugs) ? payload.slugs : [];
+      const zipBuf = ctx.vault.createExportZip(slugs);
+      return {
+        status: 200,
+        rawBody: zipBuf,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": 'attachment; filename="vault-export.zip"',
+        },
+      };
+    }
+
+    if (ctx.method === "POST" && pathname === "/api/import") {
+      let zipBuffer: Buffer | null = null;
+      if (Buffer.isBuffer(ctx.body)) {
+        zipBuffer = ctx.body;
+      } else if (ctx.body && typeof ctx.body === "object") {
+        const payload = ctx.body as { base64?: unknown };
+        if (typeof payload.base64 === "string" && payload.base64.trim()) {
+          zipBuffer = Buffer.from(payload.base64.trim(), "base64");
+        }
+      }
+
+      if (!zipBuffer || zipBuffer.length === 0) {
+        return {
+          status: 400,
+          body: { error: "Arquivo ZIP ausente no corpo da requisição." },
+        };
+      }
+
+      const conflictParam = parsed.searchParams.get("conflict");
+      const conflictMode = conflictParam === "overwrite" ? "overwrite" : "rename";
+      const result = ctx.vault.importZip(zipBuffer, conflictMode);
+      return {
+        status: 200,
+        body: result,
       };
     }
 

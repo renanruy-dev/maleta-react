@@ -3,27 +3,36 @@ import {
   Check,
   FileCode2,
   FilePlus2,
+  Folder,
+  FolderKanban,
   Pencil,
   Plus,
-  Save,
+  Sparkles,
   Star,
   Trash2,
   X,
 } from "lucide-react";
 import type { ComponentRecord, PreviewBackground } from "../shared/types";
+import {
+  buildProjectTree,
+  isReservedStackAlias,
+  normalizeProjectPath,
+  tagKey,
+} from "../lib/tags";
 
 export interface ComponentEditorModalProps {
   mode: "create" | "edit";
   initialComponent?: ComponentRecord | null;
-  availableCategories: string[];
-  availableCollections: string[];
+  availableTags: string[];
+  availableProjects: string[];
+  defaultPreviewBgSetting: PreviewBackground;
+  optimizedMode: boolean;
   onClose: () => void;
   onSaved: (saved: ComponentRecord) => void;
 }
 
 const VALID_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".css", ".module.css"];
 const RESERVED_FILES = new Set(["meta.json", "prompt.md", "thumbnail.webp"]);
-const NEW_CATEGORY_SENTINEL = "__new__";
 
 const DEFAULT_COMPONENT_CODE = `import React from "react";
 
@@ -118,14 +127,14 @@ function isValidCodeFileName(fileName: string): string | null {
   const trimmed = fileName.trim();
   if (!trimmed) return "Informe o nome do arquivo.";
   if (trimmed.includes("/") || trimmed.includes("\\")) {
-    return "Use apenas o nome do arquivo na pasta do componente (sem barras).";
-  }
-  if (RESERVED_FILES.has(trimmed.toLowerCase())) {
-    return `"${trimmed}" é um arquivo reservado do cofre.`;
+    return "Use apenas o nome do arquivo (sem subpastas).";
   }
   const lower = trimmed.toLowerCase();
+  if (RESERVED_FILES.has(lower)) {
+    return `"${trimmed}" é um arquivo reservado do sistema.`;
+  }
   if (!VALID_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
-    return "Use uma extensão válida: .tsx, .ts, .jsx, .js, .css ou .module.css.";
+    return "Extensão inválida. Use .tsx, .ts, .jsx, .js, .css ou .module.css.";
   }
   return null;
 }
@@ -136,15 +145,14 @@ function createTemplateForFile(fileName: string): string {
 
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".module.css")) {
-    return `.container {\n  display: flex;\n}\n`;
+    return `.root {\n  display: flex;\n  align-items: center;\n}\n`;
   }
   if (lower.endsWith(".css")) {
-    return `/* Estilos de ${fileName} */\n`;
+    return `/* Estilos para ${fileName} */\n`;
   }
   if (lower.endsWith(".tsx") || lower.endsWith(".jsx")) {
-    const base = fileName.replace(/\.(tsx|jsx)$/i, "").replace(/[^a-zA-Z0-9]/g, "") || "SubPart";
-    const compName = base.charAt(0).toUpperCase() + base.slice(1);
-    return `import React from "react";\n\nexport function ${compName}() {\n  return <div>${compName}</div>;\n}\n`;
+    const base = fileName.replace(/\.(tsx|jsx)$/i, "").replace(/[^A-Za-z0-9]/g, "") || "SubComponent";
+    return `import React from "react";\n\nexport function ${base}() {\n  return <div className="p-2 text-xs">${base}</div>;\n}\n`;
   }
   return `export const helperValue = true;\n`;
 }
@@ -168,8 +176,10 @@ function pickNextEntryFile(files: Record<string, string>): string {
 export function ComponentEditorModal({
   mode,
   initialComponent,
-  availableCategories,
-  availableCollections,
+  availableTags,
+  availableProjects,
+  defaultPreviewBgSetting,
+  optimizedMode,
   onClose,
   onSaved,
 }: ComponentEditorModalProps) {
@@ -189,26 +199,21 @@ export function ComponentEditorModal({
     isEdit && initialComponent ? initialComponent.meta.description : ""
   );
 
-  const defaultCategory =
-    isEdit && initialComponent
-      ? initialComponent.meta.category
-      : availableCategories[0] ?? "Geral";
-
-  const [categorySelect, setCategorySelect] = useState<string>(defaultCategory);
-  const [customCategory, setCustomCategory] = useState<string>("");
-
   const [tags, setTags] = useState<string[]>(
     isEdit && initialComponent ? [...initialComponent.meta.tags] : []
   );
   const [tagInput, setTagInput] = useState("");
+  const [tagHint, setTagHint] = useState<string | null>(null);
 
-  const [collections, setCollections] = useState<string[]>(
+  const [projects, setProjects] = useState<string[]>(
     isEdit && initialComponent ? [...initialComponent.meta.collections] : []
   );
-  const [collectionInput, setCollectionInput] = useState("");
+  const [projectInput, setProjectInput] = useState("");
 
   const [defaultPreviewBg, setDefaultPreviewBg] = useState<PreviewBackground>(
-    isEdit && initialComponent ? initialComponent.meta.defaultPreviewBg : "dark"
+    isEdit && initialComponent
+      ? initialComponent.meta.defaultPreviewBg
+      : defaultPreviewBgSetting
   );
   const [staticHoverOnly, setStaticHoverOnly] = useState<boolean>(
     isEdit && initialComponent ? initialComponent.meta.staticHoverOnly : false
@@ -251,16 +256,30 @@ export function ComponentEditorModal({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [onClose]);
 
-  const categoryOptions = useMemo(() => {
-    const set = new Set<string>(availableCategories);
-    if (defaultCategory) set.add(defaultCategory);
-    return Array.from(set).sort();
-  }, [availableCategories, defaultCategory]);
+  const allTagOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of [
+      ...(Array.isArray(availableTags) ? availableTags : []),
+      ...tags,
+    ]) {
+      const trimmed = t.trim();
+      if (!trimmed || isReservedStackAlias(trimmed)) continue;
+      const k = tagKey(trimmed);
+      if (!map.has(k)) map.set(k, trimmed);
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+    );
+  }, [availableTags, tags]);
 
-  const allCollectionChips = useMemo(() => {
-    const set = new Set<string>([...availableCollections, ...collections]);
-    return Array.from(set).sort();
-  }, [availableCollections, collections]);
+  const projectTree = useMemo(
+    () =>
+      buildProjectTree([
+        ...(Array.isArray(availableProjects) ? availableProjects : []),
+        ...projects,
+      ]),
+    [availableProjects, projects]
+  );
 
   const previewSlug =
     isEdit && initialComponent
@@ -269,28 +288,45 @@ export function ComponentEditorModal({
 
   const fileNames = Object.keys(files);
 
+  const toggleTag = (tag: string) => {
+    const k = tagKey(tag);
+    setTags((prev) =>
+      prev.some((t) => tagKey(t) === k)
+        ? prev.filter((t) => tagKey(t) !== k)
+        : [...prev, tag]
+    );
+  };
+
   const addTag = () => {
     const cleaned = tagInput.trim().replace(/^,+|,+$/g, "");
     if (!cleaned) return;
-    if (!tags.includes(cleaned)) {
-      setTags((prev) => [...prev, cleaned]);
+    setTagHint(null);
+    if (isReservedStackAlias(cleaned)) {
+      setTagHint("Tags de Stack são detectadas automaticamente pelo código.");
+      setTagInput("");
+      return;
+    }
+    const existingOpt = allTagOptions.find((t) => tagKey(t) === tagKey(cleaned));
+    const targetLabel = existingOpt ?? cleaned;
+    if (!tags.some((t) => tagKey(t) === tagKey(targetLabel))) {
+      setTags((prev) => [...prev, targetLabel]);
     }
     setTagInput("");
   };
 
-  const toggleCollection = (col: string) => {
-    setCollections((prev) =>
-      prev.includes(col) ? prev.filter((item) => item !== col) : [...prev, col]
+  const toggleProjectPath = (path: string) => {
+    setProjects((prev) =>
+      prev.includes(path) ? prev.filter((item) => item !== path) : [...prev, path]
     );
   };
 
-  const addNewCollection = () => {
-    const cleaned = collectionInput.trim();
-    if (!cleaned) return;
-    if (!collections.includes(cleaned)) {
-      setCollections((prev) => [...prev, cleaned]);
+  const addNewProject = () => {
+    const norm = normalizeProjectPath(projectInput);
+    if (!norm) return;
+    if (!projects.includes(norm)) {
+      setProjects((prev) => [...prev, norm]);
     }
-    setCollectionInput("");
+    setProjectInput("");
   };
 
   const handleCreateFile = (targetName: string) => {
@@ -389,11 +425,6 @@ export function ComponentEditorModal({
       return;
     }
 
-    const resolvedCategory =
-      categorySelect === NEW_CATEGORY_SENTINEL
-        ? customCategory.trim() || "Geral"
-        : categorySelect.trim() || "Geral";
-
     if (Object.keys(files).length === 0) {
       setErrorMsg("Adicione pelo menos um arquivo de código.");
       return;
@@ -421,9 +452,8 @@ export function ComponentEditorModal({
           slug: isEdit && initialComponent ? initialComponent.meta.slug : undefined,
           name: trimmedName,
           description: description.trim(),
-          category: resolvedCategory,
           tags,
-          collections,
+          collections: projects,
           favorite: isEdit && initialComponent ? initialComponent.meta.favorite : false,
           entryFile,
           previewFile: resolvedPreviewFile,
@@ -452,14 +482,18 @@ export function ComponentEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 md:p-6"
+      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 md:p-6 ${
+        optimizedMode ? "" : "animate-vault-backdrop"
+      }`}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-6xl max-h-[92vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-2xl flex flex-col overflow-hidden"
+        className={`w-full max-w-6xl max-h-[92vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-2xl flex flex-col overflow-hidden ${
+          optimizedMode ? "" : "animate-vault-modal"
+        }`}
       >
         {/* Header */}
         <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
@@ -477,7 +511,7 @@ export function ComponentEditorModal({
                 </span>
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Os arquivos são gravados diretamente no disco e sincronizados com o catálogo.
+                Os arquivos são gravados diretamente no disco e refletem em todos os projetos vinculados.
               </p>
             </div>
           </div>
@@ -521,35 +555,28 @@ export function ComponentEditorModal({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold mb-1.5">Categoria</label>
-              <select
-                value={categorySelect}
-                onChange={(e) => setCategorySelect(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
-              >
-                {categoryOptions.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-                <option value={NEW_CATEGORY_SENTINEL}>+ Nova categoria...</option>
-              </select>
-
-              {categorySelect === NEW_CATEGORY_SENTINEL && (
-                <input
-                  type="text"
-                  value={customCategory}
-                  onChange={(e) => setCustomCategory(e.target.value)}
-                  placeholder="Digite o nome da nova categoria"
-                  className="mt-2 w-full px-3 py-2 text-xs rounded-xl border border-indigo-500/40 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
-                />
-              )}
-            </div>
-
-            {/* Tags */}
+            {/* Unified Tags */}
             <div>
               <label className="block text-xs font-semibold mb-1.5">Tags</label>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {allTagOptions.map((tag) => {
+                  const selected = tags.some((t) => tagKey(t) === tagKey(tag));
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => toggleTag(tag)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
+                        selected
+                          ? "bg-indigo-600 text-white border-indigo-500 font-medium"
+                          : "border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -561,7 +588,7 @@ export function ComponentEditorModal({
                       addTag();
                     }
                   }}
-                  placeholder="Adicionar tag e Enter..."
+                  placeholder="Nova tag e Enter..."
                   className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
                 />
                 <button
@@ -572,67 +599,77 @@ export function ComponentEditorModal({
                   <Plus className="w-3.5 h-3.5" />
                 </button>
               </div>
-              {tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-2">
-                  {tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                    >
-                      {tag}
-                      <button
-                        type="button"
-                        onClick={() => setTags((prev) => prev.filter((t) => t !== tag))}
-                        aria-label={`Remover tag ${tag}`}
-                        className="hover:text-red-400 cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
+              {tagHint && (
+                <p className="text-[11px] text-amber-500 mt-1">{tagHint}</p>
               )}
             </div>
 
-            {/* Collections */}
+            {/* Projects & Subfolders */}
             <div>
-              <label className="block text-xs font-semibold mb-1.5">Coleções</label>
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {allCollectionChips.map((col) => {
-                  const selected = collections.includes(col);
+              <label className="block text-xs font-semibold mb-1.5">
+                Projetos e Subpastas
+              </label>
+              <div className="space-y-1.5 mb-2 max-h-40 overflow-y-auto pr-1">
+                {projectTree.map((node) => {
+                  const selectedRoot = projects.includes(node.path);
                   return (
-                    <button
-                      key={col}
-                      type="button"
-                      onClick={() => toggleCollection(col)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
-                        selected
-                          ? "bg-indigo-600 text-white border-indigo-500 font-medium"
-                          : "border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
-                      }`}
-                    >
-                      {col}
-                    </button>
+                    <div key={node.path} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleProjectPath(node.path)}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] border flex items-center gap-1.5 text-left cursor-pointer transition-colors ${
+                          selectedRoot
+                            ? "bg-indigo-600 text-white border-indigo-500 font-medium"
+                            : "border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
+                        }`}
+                      >
+                        <FolderKanban className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{node.name}</span>
+                      </button>
+
+                      {node.subfolders.length > 0 && (
+                        <div className="ml-3 pl-2 border-l border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-1">
+                          {node.subfolders.map((sub) => {
+                            const selectedSub = projects.includes(sub.path);
+                            return (
+                              <button
+                                key={sub.path}
+                                type="button"
+                                onClick={() => toggleProjectPath(sub.path)}
+                                className={`px-2 py-1 rounded-md text-[11px] border flex items-center gap-1 cursor-pointer transition-colors ${
+                                  selectedSub
+                                    ? "bg-indigo-600 text-white border-indigo-500 font-medium"
+                                    : "border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
+                                }`}
+                              >
+                                <Folder className="w-2.5 h-2.5 shrink-0" />
+                                <span>{sub.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
               <div className="flex gap-1.5">
                 <input
                   type="text"
-                  value={collectionInput}
-                  onChange={(e) => setCollectionInput(e.target.value)}
+                  value={projectInput}
+                  onChange={(e) => setProjectInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      addNewCollection();
+                      addNewProject();
                     }
                   }}
-                  placeholder="Nova coleção..."
+                  placeholder="Novo projeto ou Projeto/Subpasta..."
                   className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
                 />
                 <button
                   type="button"
-                  onClick={addNewCollection}
+                  onClick={addNewProject}
                   className="px-2.5 py-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-xs font-medium cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -750,20 +787,7 @@ export function ComponentEditorModal({
             {/* Add File Inline Bar */}
             {showAddFileBar && (
               <div className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 space-y-2">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[11px] text-zinc-500 mr-1">Atalhos:</span>
-                  {QUICK_FILE_PRESETS.map((preset) => (
-                    <button
-                      key={preset.name}
-                      type="button"
-                      onClick={() => handleCreateFile(preset.name)}
-                      className="px-2 py-1 rounded-md text-[11px] font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 hover:border-indigo-500 cursor-pointer"
-                    >
-                      {preset.name}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <input
                     type="text"
                     value={newFileName}
@@ -774,8 +798,8 @@ export function ComponentEditorModal({
                         handleCreateFile(newFileName);
                       }
                     }}
-                    placeholder="Nome do arquivo (ex.: helper.ts, Button.module.css)"
-                    className="flex-1 px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
+                    placeholder="Ex.: Card.module.css, useHook.ts, Preview.tsx..."
+                    className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
                   />
                   <button
                     type="button"
@@ -785,15 +809,30 @@ export function ComponentEditorModal({
                     Criar Arquivo
                   </button>
                 </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                  <span className="text-zinc-400">Modelos rápidos:</span>
+                  {QUICK_FILE_PRESETS.filter((p) => !(p.name in files)).map((preset) => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => handleCreateFile(preset.name)}
+                      className="px-2 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 hover:bg-indigo-500/20 text-zinc-700 dark:text-zinc-300 font-mono cursor-pointer"
+                    >
+                      + {preset.name}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
-            {/* Active File Toolbar */}
-            <div className="flex items-center justify-between gap-2 flex-wrap text-xs bg-zinc-100/80 dark:bg-zinc-900/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800">
+            {/* Active File Actions Bar */}
+            <div className="flex items-center justify-between gap-2 text-xs bg-zinc-100/70 dark:bg-zinc-900/60 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 flex-wrap">
               {isRenamingFile ? (
-                <div className="flex items-center gap-1.5 flex-1">
+                <div className="flex items-center gap-1.5">
                   <input
                     type="text"
+                    autoFocus
                     value={renameValue}
                     onChange={(e) => setRenameValue(e.target.value)}
                     onKeyDown={(e) => {
@@ -801,31 +840,41 @@ export function ComponentEditorModal({
                         e.preventDefault();
                         handleConfirmRename();
                       } else if (e.key === "Escape") {
-                        e.stopPropagation();
                         setIsRenamingFile(false);
                       }
                     }}
-                    className="px-2 py-1 text-xs font-mono rounded-md border border-indigo-500 bg-white dark:bg-zinc-950 focus:outline-none"
+                    className="px-2 py-1 text-xs font-mono rounded-lg border border-indigo-500/50 bg-white dark:bg-zinc-950 focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={handleConfirmRename}
-                    className="px-2 py-1 rounded-md bg-indigo-600 text-white flex items-center gap-1 cursor-pointer"
+                    aria-label="Confirmar renomeação de arquivo"
+                    className="p-1 rounded bg-indigo-600 text-white hover:bg-indigo-500 cursor-pointer"
                   >
-                    <Check className="w-3 h-3" /> Salvar nome
+                    <Check className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsRenamingFile(false)}
-                    className="px-2 py-1 rounded-md bg-zinc-200 dark:bg-zinc-800 cursor-pointer"
+                    aria-label="Cancelar"
+                    className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
                   >
-                    Cancelar
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 font-mono text-zinc-600 dark:text-zinc-300">
-                  <span>Editando:</span>
-                  <strong className="text-zinc-900 dark:text-white">{activeFile}</strong>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-semibold">{activeFile}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameValue(activeFile);
+                      setIsRenamingFile(true);
+                    }}
+                    className="px-2 py-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" /> Renomear
+                  </button>
                 </div>
               )}
 
@@ -834,93 +883,84 @@ export function ComponentEditorModal({
                   <button
                     type="button"
                     onClick={() => setEntryFile(activeFile)}
-                    className="px-2.5 py-1 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg border border-indigo-500/30 text-indigo-500 dark:text-indigo-300 hover:bg-indigo-500/10 flex items-center gap-1 cursor-pointer"
                   >
                     <Star className="w-3 h-3" /> Definir como Principal
                   </button>
                 )}
 
-                {!isRenamingFile && (
+                {fileNames.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setRenameValue(activeFile);
-                      setIsRenamingFile(true);
-                    }}
-                    className="px-2.5 py-1 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 flex items-center gap-1 cursor-pointer"
+                    onClick={() => handleRemoveFile(activeFile)}
+                    className="px-2.5 py-1 rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10 flex items-center gap-1 cursor-pointer"
                   >
-                    <Pencil className="w-3 h-3" /> Renomear
+                    <Trash2 className="w-3 h-3" /> Remover Arquivo
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  disabled={fileNames.length <= 1}
-                  onClick={() => handleRemoveFile(activeFile)}
-                  title={
-                    fileNames.length <= 1
-                      ? "O componente precisa ter ao menos 1 arquivo"
-                      : `Remover ${activeFile}`
-                  }
-                  className="px-2.5 py-1 rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" /> Excluir arquivo
-                </button>
               </div>
             </div>
 
             {/* Code Editor Textarea */}
-            <textarea
-              value={files[activeFile] ?? ""}
-              onChange={(e) => {
-                const val = e.target.value;
-                setFiles((prev) => ({ ...prev, [activeFile]: val }));
-              }}
-              onKeyDown={handleCodeKeyDown}
-              spellCheck={false}
-              aria-label={`Código de ${activeFile}`}
-              className="flex-1 min-h-[220px] w-full p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/50 resize-none"
-            />
+            <div className="flex-1 min-h-[220px] flex flex-col">
+              <textarea
+                value={files[activeFile] ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFiles((prev) => ({ ...prev, [activeFile]: val }));
+                }}
+                onKeyDown={handleCodeKeyDown}
+                spellCheck={false}
+                aria-label={`Código de ${activeFile}`}
+                className="flex-1 w-full p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100 font-mono text-xs leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
+              />
+            </div>
 
-            {/* Prompt Editor */}
+            {/* Prompt.md */}
             <div>
-              <label className="block text-xs font-semibold mb-1.5">
-                Prompt descritivo (<code>prompt.md</code>)
+              <label className="flex items-center gap-1.5 text-xs font-semibold mb-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Prompt descritivo (prompt.md)</span>
               </label>
               <textarea
                 rows={3}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Cole ou descreva o prompt usado para gerar este componente..."
+                placeholder="Descreva o prompt original ou instruções para reutilizar este componente com IA..."
                 className="w-full px-3 py-2 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 resize-y"
               />
             </div>
+
+            {errorMsg && (
+              <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-red-500 dark:text-red-300 text-xs">
+                {errorMsg}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/40 flex items-center justify-between gap-4">
-          <div className="text-xs text-red-500 font-medium min-h-4">
-            {errorMsg ?? ""}
-          </div>
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-medium border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => void handleSave()}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{isSaving ? "Salvando..." : "Salvar Componente"}</span>
-            </button>
-          </div>
+        <div className="px-6 py-4 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-end gap-3 bg-zinc-50/70 dark:bg-zinc-900/40">
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs font-medium border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => void handleSave()}
+            className="px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white shadow cursor-pointer"
+          >
+            {isSaving
+              ? "Salvando..."
+              : isEdit
+                ? "Salvar Alterações"
+                : "Criar Componente"}
+          </button>
         </div>
       </div>
     </div>

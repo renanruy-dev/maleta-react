@@ -2,11 +2,11 @@
   "slug": "action-button",
   "name": "Action Button Pulse",
   "description": "Botão interativo com contador de cliques, variantes de destaque e suporte a auto-demo no card.",
-  "category": "Botões",
+  "category": "interativo",
   "tags": [
     "interativo",
     "contador",
-    "tailwind"
+    "Botões"
   ],
   "collections": [
     "Base Design System"

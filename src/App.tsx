@@ -5,35 +5,41 @@ import {
   Check,
   Code2,
   Copy,
-  FileTerminal,
+  FolderMinus,
   Laptop,
   Layers,
-  Moon,
   Pencil,
   Plus,
-  Power,
   RefreshCw,
   Search,
+  Settings,
   Smartphone,
   Sparkles,
   Star,
-  Sun,
   Tablet,
   Trash2,
   X,
 } from "lucide-react";
 import type {
+  CatalogSortBy,
   ComponentRecord,
   PreviewBackground,
   SearchResultItem,
   TaxonomyStore,
+  TrashSummary,
+  VaultSettings,
 } from "./shared/types";
 import {
   computeCatalogFacets,
   filterAndSortCatalog,
-  type CatalogSortBy,
 } from "./lib/catalog-filters";
 import { buildInstallCommand, convertTsxToJsx } from "./lib/code-tools";
+import { saveZipWithPicker } from "./lib/save-zip";
+import {
+  getEffectiveComponentTags,
+  normalizeProjectPath,
+  tagKey,
+} from "./lib/tags";
 import {
   AUTO_CAPTURE_DONE_MSG,
   CAPTURE_REQUEST_MSG,
@@ -41,35 +47,86 @@ import {
   type AutoCaptureDoneMessage,
   type CaptureResultMessage,
 } from "./lib/thumbnail";
+import {
+  BulkAssignModal,
+  type BulkAssignModalState,
+} from "./ui/BulkAssignModal";
 import { CodeViewer, formatAllFilesForCopy } from "./ui/CodeViewer";
 import { ComponentEditorModal } from "./ui/ComponentEditorModal";
+import {
+  DeleteConfirmModal,
+  type DeleteConfirmTarget,
+} from "./ui/DeleteConfirmModal";
 import { FilterBar } from "./ui/FilterBar";
 import { PropsAndDemoTab } from "./ui/PropsAndDemoTab";
 import { ScaledIframePreview } from "./ui/ScaledIframePreview";
-import { Sidebar, type TaxonomyKind } from "./ui/Sidebar";
+import { SettingsModal } from "./ui/SettingsModal";
+import { Sidebar } from "./ui/Sidebar";
+import { TagsModal } from "./ui/TagsModal";
+import { UndoToastStack } from "./ui/UndoToastStack";
 
 type ViewportSize = "desktop" | "tablet" | "mobile";
 type CodeFormat = "tsx" | "jsx";
 type ModalTab = "code" | "prompt" | "props";
+type BootPhase = "loading" | "fading" | "done";
+
+const INITIAL_SETTINGS: VaultSettings = {
+  theme: (() => {
+    const saved = localStorage.getItem("vault-theme");
+    if (saved === "light" || saved === "system" || saved === "dark") return saved;
+    return "dark";
+  })(),
+  defaultSortBy: "recent",
+  defaultTag: null,
+  defaultPreviewBg: "dark",
+  optimizedMode: false,
+};
+
+function normalizeClientTaxonomies(raw: unknown): TaxonomyStore {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as {
+    tags?: unknown;
+    projects?: unknown;
+    categories?: unknown;
+    collections?: unknown;
+    seededDefaultTags?: unknown;
+  };
+  const rawTags = Array.isArray(obj.tags)
+    ? obj.tags
+    : Array.isArray(obj.categories)
+      ? obj.categories
+      : [];
+  const rawProjects = Array.isArray(obj.projects)
+    ? obj.projects
+    : Array.isArray(obj.collections)
+      ? obj.collections
+      : [];
+  return {
+    tags: rawTags.map((t) => String(t)),
+    projects: rawProjects.map((p) => String(p)),
+    seededDefaultTags: typeof obj.seededDefaultTags === "boolean" ? obj.seededDefaultTags : true,
+  };
+}
 
 export function App() {
-  const [theme, setTheme] = useState<"dark" | "light">(() => {
-    const saved = localStorage.getItem("vault-theme");
-    return saved === "light" ? "light" : "dark";
-  });
+  const [bootPhase, setBootPhase] = useState<BootPhase>("loading");
+  const bootInitializedRef = useRef(false);
 
+  const [settings, setSettings] = useState<VaultSettings>(INITIAL_SETTINGS);
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<SearchResultItem[]>([]);
   const [taxonomies, setTaxonomies] = useState<TaxonomyStore>({
-    categories: [],
-    collections: [],
+    tags: [],
+    projects: [],
+    seededDefaultTags: true,
   });
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
-  const [selectedStack, setSelectedStack] = useState<string | null>(null);
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+
+  const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<CatalogSortBy>("recent");
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedSlugs, setSelectedSlugs] = useState<Set<string>>(new Set());
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -85,17 +142,21 @@ export function App() {
   const [codeFormat, setCodeFormat] = useState<CodeFormat>("tsx");
   const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
 
-  const [showLogsModal, setShowLogsModal] = useState(false);
+  const [showTagsModal, setShowTagsModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [bulkAssignState, setBulkAssignState] = useState<BulkAssignModalState | null>(
+    null
+  );
   const [errorLogs, setErrorLogs] = useState<string[]>([]);
-  const [confirmingShutdown, setConfirmingShutdown] = useState(false);
   const [serverStopped, setServerStopped] = useState(false);
-  const [isShuttingDown, setIsShuttingDown] = useState(false);
+
   const [editorState, setEditorState] = useState<{
     mode: "create" | "edit";
     component?: ComponentRecord;
   } | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<ComponentRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [undoItems, setUndoItems] = useState<TrashSummary[]>([]);
 
   const modalIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [captureQueue, setCaptureQueue] = useState<
@@ -116,46 +177,95 @@ export function App() {
     []
   );
 
+  // Sync theme class on <html>
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    localStorage.setItem("vault-theme", theme);
-  }, [theme]);
+    localStorage.setItem("vault-theme", settings.theme);
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
 
-  const fetchCatalog = useCallback(async (searchQuery: string) => {
-    const res = await fetch(`/api/components?q=${encodeURIComponent(searchQuery)}`);
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      items: SearchResultItem[];
-      taxonomies: TaxonomyStore;
+    const applyTheme = () => {
+      const isDark =
+        settings.theme === "dark" ||
+        (settings.theme === "system" && media.matches);
+      document.documentElement.classList.toggle("dark", isDark);
     };
-    setItems(data.items);
-    setTaxonomies(data.taxonomies);
-    setActiveComponent((prev) => {
-      if (!prev) return null;
-      const updated = data.items.find(
-        (item) => item.component.meta.slug === prev.meta.slug
-      );
-      return updated ? updated.component : null;
+
+    applyTheme();
+    if (settings.theme === "system") {
+      media.addEventListener("change", applyTheme);
+      return () => media.removeEventListener("change", applyTheme);
+    }
+  }, [settings.theme]);
+
+  const fetchCatalog = useCallback(
+    async (searchQuery: string) => {
+      const res = await fetch(`/api/components?q=${encodeURIComponent(searchQuery)}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        items: SearchResultItem[];
+        taxonomies: TaxonomyStore;
+        settings?: VaultSettings;
+      };
+      setItems(Array.isArray(data.items) ? data.items : []);
+      setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+      if (data.settings) {
+        setSettings(data.settings);
+        if (!bootInitializedRef.current) {
+          bootInitializedRef.current = true;
+          setSortBy(data.settings.defaultSortBy);
+          if (data.settings.defaultTag) {
+            setSelectedTags([data.settings.defaultTag]);
+          }
+        }
+      }
+
+      setActiveComponent((prev) => {
+        if (!prev) return null;
+        const updated = data.items.find(
+          (item) => item.component.meta.slug === prev.meta.slug
+        );
+        return updated ? updated.component : null;
+      });
+
+      for (const { component } of data.items) {
+        if (
+          !component.hasThumbnail &&
+          !attemptedAutoThumbRef.current.has(component.meta.slug)
+        ) {
+          enqueueThumbnailCapture(component.meta.slug, component.meta.defaultPreviewBg);
+        }
+      }
+    },
+    [enqueueThumbnailCapture]
+  );
+
+  // Initial load + 1.5s splash fade-out
+  useEffect(() => {
+    let active = true;
+    let fadeTimer: number | null = null;
+
+    void fetchCatalog("").finally(() => {
+      if (!active) return;
+      setBootPhase("fading");
+      fadeTimer = window.setTimeout(() => {
+        if (active) setBootPhase("done");
+      }, 1500);
     });
 
-    for (const { component } of data.items) {
-      if (
-        !component.hasThumbnail &&
-        !attemptedAutoThumbRef.current.has(component.meta.slug)
-      ) {
-        enqueueThumbnailCapture(component.meta.slug, component.meta.defaultPreviewBg);
-      }
-    }
-  }, [enqueueThumbnailCapture]);
+    return () => {
+      active = false;
+      if (fadeTimer) window.clearTimeout(fadeTimer);
+    };
+  }, [fetchCatalog]);
 
   useEffect(() => {
-    fetchCatalog(query);
+    if (!bootInitializedRef.current && query === "") return;
+    void fetchCatalog(query);
   }, [query, fetchCatalog]);
 
   useEffect(() => {
     const source = new EventSource("/api/events");
     source.onmessage = () => {
-      fetchCatalog(query);
+      void fetchCatalog(query);
     };
     return () => source.close();
   }, [query, fetchCatalog]);
@@ -171,7 +281,9 @@ export function App() {
       if (!data || typeof data !== "object") return;
 
       if (data.type === AUTO_CAPTURE_DONE_MSG) {
-        setCaptureQueue((prev) => prev.filter((job, idx) => !(idx === 0 && job.slug === data.slug)));
+        setCaptureQueue((prev) =>
+          prev.filter((job, idx) => !(idx === 0 && job.slug === data.slug))
+        );
         if (data.ok) {
           setItems((prev) =>
             prev.map((item) =>
@@ -244,7 +356,6 @@ export function App() {
     return () => window.removeEventListener("message", onMessage);
   }, [fetchCatalog, query]);
 
-  // Safety timeout for background auto-capture queue so a broken iframe never stalls subsequent captures
   const activeCaptureJob = captureQueue[0] ?? null;
   useEffect(() => {
     if (!activeCaptureJob) return;
@@ -270,12 +381,25 @@ export function App() {
           setDeleteTarget(null);
           return;
         }
+        if (bulkAssignState) {
+          setBulkAssignState(null);
+          return;
+        }
+        if (showTagsModal) {
+          setShowTagsModal(false);
+          return;
+        }
+        if (showSettingsModal) {
+          setShowSettingsModal(false);
+          return;
+        }
         if (editorState) {
           setEditorState(null);
           return;
         }
-        if (showLogsModal) {
-          setShowLogsModal(false);
+        if (selectionMode) {
+          setSelectionMode(false);
+          setSelectedSlugs(new Set());
           return;
         }
         setActiveComponent(null);
@@ -283,29 +407,37 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deleteTarget, editorState, showLogsModal]);
+  }, [
+    deleteTarget,
+    bulkAssignState,
+    showTagsModal,
+    showSettingsModal,
+    editorState,
+    selectionMode,
+  ]);
 
-  const facets = useMemo(() => computeCatalogFacets(items), [items]);
+  const facets = useMemo(
+    () => computeCatalogFacets(items, taxonomies),
+    [items, taxonomies]
+  );
+
+  const canonicalUserTagMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of Array.isArray(taxonomies?.tags) ? taxonomies.tags : []) {
+      map.set(tagKey(t), t);
+    }
+    return map;
+  }, [taxonomies?.tags]);
 
   const filteredItems = useMemo(
     () =>
       filterAndSortCatalog(items, {
         onlyFavorites,
-        category: selectedCategory,
-        collection: selectedCollection,
-        stack: selectedStack,
-        tag: selectedTag,
+        projectPath: selectedProjectPath,
+        selectedTags,
         sortBy,
       }),
-    [
-      items,
-      onlyFavorites,
-      selectedCategory,
-      selectedCollection,
-      selectedStack,
-      selectedTag,
-      sortBy,
-    ]
+    [items, onlyFavorites, selectedProjectPath, selectedTags, sortBy]
   );
 
   const openComponentModal = (record: ComponentRecord) => {
@@ -318,6 +450,7 @@ export function App() {
   };
 
   const handleCardMouseEnter = (slug: string) => {
+    if (selectionMode) return;
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
       setHoveredSlug(slug);
@@ -349,8 +482,7 @@ export function App() {
     return raw;
   }, [activeComponent, selectedFile, codeFormat]);
 
-  const openLogs = async () => {
-    setConfirmingShutdown(false);
+  const refreshLogs = useCallback(async () => {
     try {
       const res = await fetch("/api/logs/errors");
       if (res.ok) {
@@ -360,23 +492,30 @@ export function App() {
     } catch {
       // Server might already be stopped
     }
-    setShowLogsModal(true);
+  }, []);
+
+  const handleUpdateSettings = async (partial: Partial<VaultSettings>) => {
+    const res = await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(partial),
+    });
+    if (!res.ok) return;
+    const updated = (await res.json()) as VaultSettings;
+    setSettings(updated);
+    if (partial.defaultSortBy !== undefined) {
+      setSortBy(updated.defaultSortBy);
+    }
   };
 
-  const handleConfirmShutdown = async () => {
-    setIsShuttingDown(true);
-    try {
-      const res = await fetch("/api/shutdown", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm: true }),
-      });
-      if (res.ok) {
-        setServerStopped(true);
-        setConfirmingShutdown(false);
-      }
-    } finally {
-      setIsShuttingDown(false);
+  const handleShutdownServer = async () => {
+    const res = await fetch("/api/shutdown", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    if (res.ok) {
+      setServerStopped(true);
     }
   };
 
@@ -412,23 +551,6 @@ export function App() {
     setActiveComponent((prev) =>
       prev && prev.meta.slug === slug ? updated : prev
     );
-  };
-
-  const confirmDeleteComponent = async () => {
-    if (!deleteTarget) return;
-    const slug = deleteTarget.meta.slug;
-    setIsDeleting(true);
-    try {
-      const res = await fetch(`/api/components/${encodeURIComponent(slug)}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) return;
-      setDeleteTarget(null);
-      setActiveComponent((prev) => (prev?.meta.slug === slug ? null : prev));
-      await fetchCatalog(query);
-    } finally {
-      setIsDeleting(false);
-    }
   };
 
   const handleEditorSaved = async (saved: ComponentRecord) => {
@@ -468,65 +590,214 @@ export function App() {
     }, 10000);
   };
 
-  const handleAddTaxonomy = async (kind: TaxonomyKind, name: string) => {
+  const handleAddProjectPath = async (projectPath: string) => {
     const res = await fetch("/api/taxonomies", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "add", kind, name }),
+      body: JSON.stringify({ action: "add", kind: "project", name: projectPath }),
     });
     if (!res.ok) return;
-    const data = (await res.json()) as { taxonomies: TaxonomyStore };
-    setTaxonomies(data.taxonomies);
+    const data = (await res.json()) as { taxonomies: unknown };
+    setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
     await fetchCatalog(query);
   };
 
-  const handleRenameTaxonomy = async (
-    kind: TaxonomyKind,
-    from: string,
-    to: string
-  ) => {
+  const handleRenameProjectPath = async (from: string, to: string) => {
     const res = await fetch("/api/taxonomies", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "rename", kind, from, to }),
+      body: JSON.stringify({ action: "rename", kind: "project", from, to }),
     });
     if (!res.ok) return;
-    const data = (await res.json()) as { taxonomies: TaxonomyStore };
-    setTaxonomies(data.taxonomies);
-    if (kind === "category" && selectedCategory === from) {
-      setSelectedCategory(to);
-    }
-    if (kind === "collection" && selectedCollection === from) {
-      setSelectedCollection(to);
+    const data = (await res.json()) as { taxonomies: unknown };
+    setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+    if (selectedProjectPath === from) {
+      setSelectedProjectPath(to);
+    } else if (
+      selectedProjectPath &&
+      !from.includes("/") &&
+      selectedProjectPath.startsWith(`${from}/`)
+    ) {
+      setSelectedProjectPath(`${to}/${selectedProjectPath.slice(from.length + 1)}`);
     }
     await fetchCatalog(query);
   };
 
-  const handleRemoveTaxonomy = async (kind: TaxonomyKind, name: string) => {
+  const handleCreateTag = async (name: string) => {
     const res = await fetch("/api/taxonomies", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "remove", kind, name }),
+      body: JSON.stringify({ action: "add", kind: "tag", name }),
+    });
+    const data = (await res.json()) as { taxonomies?: unknown; error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || "Erro ao criar tag.");
+    }
+    if (data.taxonomies) {
+      setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+    }
+    setSelectedTags((prev) =>
+      prev.some((t) => tagKey(t) === tagKey(name)) ? prev : [...prev, name.trim()]
+    );
+    await fetchCatalog(query);
+  };
+
+  const handleToggleTagFilter = (tag: string) => {
+    const k = tagKey(tag);
+    setSelectedTags((prev) =>
+      prev.some((t) => tagKey(t) === k)
+        ? prev.filter((t) => tagKey(t) !== k)
+        : [...prev, tag]
+    );
+  };
+
+  const handleRequestDeleteProject = (projectPath: string) => {
+    setDeleteTarget({
+      kind: "project",
+      name: projectPath,
+      linkedCount: facets.projectCounts[projectPath] ?? 0,
+    });
+  };
+
+  const handleRequestDeleteSubfolder = (subfolderPath: string) => {
+    setDeleteTarget({
+      kind: "subfolder",
+      name: subfolderPath,
+      linkedCount: facets.projectCounts[subfolderPath] ?? 0,
+    });
+  };
+
+  const handleRequestDeleteTag = (tag: string) => {
+    const k = tagKey(tag);
+    const facet = facets.tagFacets.find((f) => tagKey(f.tag) === k);
+    setDeleteTarget({
+      kind: "tag",
+      name: tag,
+      linkedCount: facet?.count ?? 0,
+    });
+  };
+
+  const handleConfirmDelete = async (deleteLinkedComponents: boolean) => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const payload =
+        deleteTarget.kind === "components"
+          ? { kind: "components", slugs: deleteTarget.slugs }
+          : {
+              kind: deleteTarget.kind,
+              name: deleteTarget.name,
+              deleteLinkedComponents,
+            };
+
+      const res = await fetch("/api/trash", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return;
+
+      const data = (await res.json()) as {
+        trash: TrashSummary;
+        taxonomies: TaxonomyStore;
+        settings: VaultSettings;
+        items: SearchResultItem[];
+      };
+
+      setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+      if (data.settings) setSettings(data.settings);
+      setUndoItems((prev) => [...prev, data.trash]);
+
+      if (deleteTarget.kind === "components") {
+        const deletedSet = new Set(deleteTarget.slugs);
+        setActiveComponent((prev) =>
+          prev && deletedSet.has(prev.meta.slug) ? null : prev
+        );
+        setSelectedSlugs((prev) => {
+          const next = new Set(prev);
+          for (const s of deletedSet) next.delete(s);
+          return next;
+        });
+        setSelectionMode(false);
+      } else if (deleteTarget.kind === "project") {
+        if (
+          selectedProjectPath &&
+          (selectedProjectPath === deleteTarget.name ||
+            selectedProjectPath.startsWith(`${deleteTarget.name}/`))
+        ) {
+          setSelectedProjectPath(null);
+        }
+      } else if (deleteTarget.kind === "subfolder") {
+        if (selectedProjectPath === deleteTarget.name) {
+          setSelectedProjectPath(null);
+        }
+      } else if (deleteTarget.kind === "tag") {
+        const deletedKey = tagKey(deleteTarget.name);
+        setSelectedTags((prev) => prev.filter((t) => tagKey(t) !== deletedKey));
+      }
+
+      setDeleteTarget(null);
+      await fetchCatalog(query);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleUndoTrash = async (trashId: string) => {
+    setUndoItems((prev) => prev.filter((item) => item.trashId !== trashId));
+    const res = await fetch(`/api/trash/${encodeURIComponent(trashId)}/restore`, {
+      method: "POST",
     });
     if (!res.ok) return;
-    const data = (await res.json()) as { taxonomies: TaxonomyStore };
-    setTaxonomies(data.taxonomies);
-    if (kind === "category" && selectedCategory === name) {
-      setSelectedCategory(null);
-    }
-    if (kind === "collection" && selectedCollection === name) {
-      setSelectedCollection(null);
-    }
+    const data = (await res.json()) as {
+      taxonomies: TaxonomyStore;
+      settings: VaultSettings;
+    };
+    setTaxonomies(normalizeClientTaxonomies(data.taxonomies));
+    if (data.settings) setSettings(data.settings);
     await fetchCatalog(query);
+  };
+
+  const handleExpireTrash = (trashId: string) => {
+    setUndoItems((prev) => prev.filter((item) => item.trashId !== trashId));
+    void fetch(`/api/trash/${encodeURIComponent(trashId)}`, {
+      method: "DELETE",
+    });
+  };
+
+  const handleUnlinkFromCurrentProject = async (slug: string) => {
+    if (!selectedProjectPath) return;
+    const res = await fetch("/api/components/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slugs: [slug],
+        removeProjects: [selectedProjectPath],
+      }),
+    });
+    if (!res.ok) return;
+    await fetchCatalog(query);
+  };
+
+  const handleBulkExport = async () => {
+    const slugs = Array.from(selectedSlugs);
+    if (slugs.length === 0) return;
+    const res = await fetch("/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slugs }),
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const dateStr = new Date().toISOString().slice(0, 10);
+    await saveZipWithPicker(blob, `vault-export-${dateStr}.zip`);
   };
 
   const resetAllFilters = () => {
     setQuery("");
     setOnlyFavorites(false);
-    setSelectedCategory(null);
-    setSelectedCollection(null);
-    setSelectedStack(null);
-    setSelectedTag(null);
+    setSelectedProjectPath(null);
+    setSelectedTags([]);
   };
 
   const viewportWidthClass =
@@ -536,8 +807,37 @@ export function App() {
         ? "w-[768px]"
         : "w-full";
 
+  const viewTitle = selectedProjectPath
+    ? selectedProjectPath.replace("/", " / ")
+    : onlyFavorites
+      ? "Favoritos"
+      : "Todos os componentes";
+
+  const viewTransitionKey = `${selectedProjectPath ?? "__root__"}:${onlyFavorites ? "fav" : "all"}`;
+  const optimized = settings.optimizedMode;
+
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 flex flex-col transition-colors">
+      {/* Initial Boot Splash Screen (1.5s fade-out, always active) */}
+      {bootPhase !== "done" && (
+        <div
+          aria-hidden={bootPhase === "fading"}
+          className={`fixed inset-0 z-[100] bg-zinc-50 dark:bg-zinc-950 flex flex-col items-center justify-center gap-4 transition-opacity duration-[1500ms] ease-out ${
+            bootPhase === "fading" ? "opacity-0 pointer-events-none" : "opacity-100"
+          }`}
+        >
+          <div className="w-14 h-14 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-500 dark:text-indigo-400 shadow-lg">
+            <Layers className="w-7 h-7 animate-pulse" />
+          </div>
+          <div className="text-center space-y-1">
+            <p className="text-base font-bold tracking-tight">React Component Vault</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Carregando biblioteca local...
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Top Header */}
       <header className="sticky top-0 z-30 h-16 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur px-6 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -579,35 +879,16 @@ export function App() {
           )}
         </div>
 
-        {/* Top Actions (Logs, Dark/Light Switch, New Component stub) */}
+        {/* Top Actions */}
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={openLogs}
-            title="Ver logs de erro datados (logs/error.log)"
+            onClick={() => setShowSettingsModal(true)}
+            title="Configurações, importação, backup e logs"
             className="px-3 py-2 rounded-xl text-xs font-medium border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1.5 cursor-pointer"
           >
-            <FileTerminal className="w-3.5 h-3.5" />
-            <span>Logs / Status</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-            title="Alternar entre modo escuro e modo claro"
-            className="px-3 py-2 rounded-xl text-xs font-medium border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1.5 cursor-pointer"
-          >
-            {theme === "dark" ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-                <span>Modo Claro</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Modo Escuro</span>
-              </>
-            )}
+            <Settings className="w-3.5 h-3.5" />
+            <span>Configurações</span>
           </button>
 
           <button
@@ -627,236 +908,348 @@ export function App() {
           totalCount={items.length}
           favoritesCount={items.filter((i) => i.component.meta.favorite).length}
           taxonomies={taxonomies}
-          categoryCounts={facets.categoryCounts}
-          collectionCounts={facets.collectionCounts}
-          stackOptions={facets.stackOptions}
+          projectCounts={facets.projectCounts}
           onlyFavorites={onlyFavorites}
-          selectedCategory={selectedCategory}
-          selectedCollection={selectedCollection}
-          selectedStack={selectedStack}
+          selectedProjectPath={selectedProjectPath}
           onResetAll={resetAllFilters}
           onToggleFavorites={() => setOnlyFavorites((v) => !v)}
-          onSelectCategory={(cat) =>
-            setSelectedCategory((prev) => (prev === cat ? null : cat))
+          onSelectProjectPath={(projPath) =>
+            setSelectedProjectPath((prev) => (prev === projPath ? null : projPath))
           }
-          onSelectCollection={(col) =>
-            setSelectedCollection((prev) => (prev === col ? null : col))
-          }
-          onSelectStack={(st) =>
-            setSelectedStack((prev) => (prev === st ? null : st))
-          }
-          onAddTaxonomy={handleAddTaxonomy}
-          onRenameTaxonomy={handleRenameTaxonomy}
-          onRemoveTaxonomy={handleRemoveTaxonomy}
+          onAddProjectPath={handleAddProjectPath}
+          onRenameProjectPath={handleRenameProjectPath}
+          onRequestDeleteProject={handleRequestDeleteProject}
+          onRequestDeleteSubfolder={handleRequestDeleteSubfolder}
         />
 
         {/* Main Component Card Grid */}
         <main className="flex-1 p-6">
-          <FilterBar
-            title={
-              selectedCategory ??
-              selectedCollection ??
-              (onlyFavorites ? "Favoritos" : "Todos os componentes")
-            }
-            filteredCount={filteredItems.length}
-            query={query}
-            onlyFavorites={onlyFavorites}
-            selectedCategory={selectedCategory}
-            selectedCollection={selectedCollection}
-            selectedStack={selectedStack}
-            selectedTag={selectedTag}
-            sortBy={sortBy}
-            tagOptions={facets.tagOptions}
-            onSelectTag={(tag) =>
-              setSelectedTag((prev) => (prev === tag ? null : tag))
-            }
-            onChangeSort={setSortBy}
-            onClearCategory={() => setSelectedCategory(null)}
-            onClearCollection={() => setSelectedCollection(null)}
-            onClearStack={() => setSelectedStack(null)}
-            onClearTag={() => setSelectedTag(null)}
-            onClearFavorites={() => setOnlyFavorites(false)}
-            onClearAllFilters={resetAllFilters}
-          />
+          <div key={viewTransitionKey} className={optimized ? "" : "animate-vault-view"}>
+            <FilterBar
+              title={viewTitle}
+              filteredCount={filteredItems.length}
+              query={query}
+              onlyFavorites={onlyFavorites}
+              selectedProjectPath={selectedProjectPath}
+              selectedTags={selectedTags}
+              sortBy={sortBy}
+              selectionMode={selectionMode}
+              selectedCount={selectedSlugs.size}
+              onOpenTagsModal={() => setShowTagsModal(true)}
+              onRemoveTag={handleToggleTagFilter}
+              onChangeSort={setSortBy}
+              onClearProject={() => setSelectedProjectPath(null)}
+              onClearFavorites={() => setOnlyFavorites(false)}
+              onClearAllFilters={resetAllFilters}
+              onOpenLinkExistingToProject={() => {
+                if (selectedProjectPath) {
+                  setBulkAssignState({
+                    kind: "link-existing",
+                    projectPath: selectedProjectPath,
+                  });
+                }
+              }}
+              onToggleSelectionMode={() => {
+                setSelectionMode((prev) => {
+                  if (prev) setSelectedSlugs(new Set());
+                  return !prev;
+                });
+              }}
+              onSelectVisible={() =>
+                setSelectedSlugs(
+                  new Set(filteredItems.map((item) => item.component.meta.slug))
+                )
+              }
+              onClearSelection={() => setSelectedSlugs(new Set())}
+              onBulkAssignProjects={() =>
+                setBulkAssignState({
+                  kind: "projects",
+                  slugs: Array.from(selectedSlugs),
+                })
+              }
+              onBulkAssignTags={() =>
+                setBulkAssignState({
+                  kind: "tags",
+                  slugs: Array.from(selectedSlugs),
+                })
+              }
+              onBulkExport={() => void handleBulkExport()}
+              onBulkDelete={() => {
+                const slugs = Array.from(selectedSlugs);
+                if (slugs.length === 0) return;
+                setDeleteTarget({
+                  kind: "components",
+                  slugs,
+                  label:
+                    slugs.length === 1
+                      ? items.find((i) => i.component.meta.slug === slugs[0])?.component
+                          .meta.name ?? slugs[0]
+                      : `${slugs.length} componentes`,
+                });
+              }}
+            />
 
-          {filteredItems.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center space-y-3">
-              <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300">
-                Nenhum componente encontrado para os filtros aplicados.
-              </p>
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
-              >
-                Limpar filtros
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-            {filteredItems.map(({ component, matchedIn }) => {
-              const { meta } = component;
-              const isHovered = hoveredSlug === meta.slug;
-              const showLiveAutoDemo = isHovered && !meta.staticHoverOnly;
-
-              return (
-                <div
-                  key={meta.slug}
-                  onMouseEnter={() => handleCardMouseEnter(meta.slug)}
-                  onMouseLeave={handleCardMouseLeave}
-                  className={`group relative rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 overflow-hidden transition-all duration-200 ${
-                    isHovered
-                      ? "scale-[1.03] z-20 shadow-2xl border-indigo-500/50"
-                      : "shadow-sm"
-                  }`}
+            {filteredItems.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center space-y-3">
+                <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300">
+                  Nenhum componente encontrado para os filtros aplicados.
+                </p>
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
                 >
-                  {/* Card Preview Box */}
-                  <div className="aspect-[16/10] bg-zinc-100 dark:bg-zinc-950 relative overflow-hidden flex items-center justify-center">
-                    {showLiveAutoDemo ? (
-                      <ScaledIframePreview
-                        title={`AutoDemo ${meta.name}`}
-                        src={`/sandbox/${meta.slug}?mode=autodemo&bg=${meta.defaultPreviewBg}`}
-                      />
-                    ) : component.hasThumbnail ? (
-                      <img
-                        src={`/api/thumbnails/${meta.slug}?v=${encodeURIComponent(meta.updatedAt)}`}
-                        alt={meta.name}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="text-center p-4">
-                        <Sparkles className="w-6 h-6 mx-auto mb-2 text-indigo-400 opacity-80" />
-                        <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                          {activeCaptureJob?.slug === meta.slug
-                            ? "Gerando capa..."
-                            : "Passe o mouse para ver o Auto-Demo"}
-                        </p>
-                      </div>
-                    )}
+                  Limpar filtros
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                {filteredItems.map(({ component, matchedIn }) => {
+                  const { meta } = component;
+                  const isSelectedCard =
+                    selectionMode && selectedSlugs.has(meta.slug);
+                  const isHovered = !selectionMode && hoveredSlug === meta.slug;
+                  const showLiveAutoDemo = isHovered && !meta.staticHoverOnly;
+                  const effectiveTags = getEffectiveComponentTags(
+                    meta,
+                    canonicalUserTagMap
+                  );
+                  const visibleTags = effectiveTags.slice(0, 4);
+                  const extraTagsCount = Math.max(
+                    0,
+                    effectiveTags.length - visibleTags.length
+                  );
 
-                    {/* Expanded Hover Action Overlay */}
-                    {isHovered && (
-                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          title="Editar componente direto sem abrir preview"
-                          aria-label={`Editar ${meta.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditorState({ mode: "edit", component });
-                          }}
-                          className="p-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openComponentModal(component)}
-                          className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow cursor-pointer"
-                        >
-                          Abrir
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Card Footer */}
-                  <div className="p-4 flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-sm font-semibold truncate">{meta.name}</h3>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void toggleFavorite(meta.slug);
-                          }}
-                          aria-label={
-                            meta.favorite
-                              ? `Remover ${meta.name} dos favoritos`
-                              : `Favoritar ${meta.name}`
-                          }
-                          title={
-                            meta.favorite
-                              ? "Remover dos favoritos"
-                              : "Adicionar aos favoritos"
-                          }
-                          className="p-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
-                        >
-                          <Star
-                            className={`w-4 h-4 transition-colors ${
-                              meta.favorite
-                                ? "text-amber-400 fill-amber-400"
-                                : "text-zinc-400 hover:text-amber-400"
+                  return (
+                    <div
+                      key={meta.slug}
+                      onMouseEnter={() => handleCardMouseEnter(meta.slug)}
+                      onMouseLeave={handleCardMouseLeave}
+                      onClick={() => {
+                        if (selectionMode) {
+                          setSelectedSlugs((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(meta.slug)) {
+                              next.delete(meta.slug);
+                            } else {
+                              next.add(meta.slug);
+                            }
+                            return next;
+                          });
+                        }
+                      }}
+                      className={`group relative rounded-2xl border bg-white dark:bg-zinc-900/70 overflow-hidden transition-all duration-200 ${
+                        selectionMode ? "cursor-pointer" : ""
+                      } ${
+                        isSelectedCard
+                          ? "border-indigo-500 ring-2 ring-indigo-500/30 shadow-lg"
+                          : isHovered
+                            ? "scale-[1.03] z-20 shadow-2xl border-indigo-500/50"
+                            : "border-zinc-200 dark:border-zinc-800 shadow-sm"
+                      }`}
+                    >
+                      {/* Selection Checkbox Badge */}
+                      {selectionMode && (
+                        <div className="absolute top-3 left-3 z-20">
+                          <span
+                            className={`w-6 h-6 rounded-lg border flex items-center justify-center shadow ${
+                              isSelectedCard
+                                ? "bg-indigo-600 border-indigo-500 text-white"
+                                : "bg-white/90 dark:bg-zinc-900/90 border-zinc-300 dark:border-zinc-700"
                             }`}
+                          >
+                            {isSelectedCard && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Card Preview Box */}
+                      <div className="aspect-[16/10] bg-zinc-100 dark:bg-zinc-950 relative overflow-hidden flex items-center justify-center">
+                        {showLiveAutoDemo ? (
+                          <ScaledIframePreview
+                            title={`AutoDemo ${meta.name}`}
+                            src={`/sandbox/${meta.slug}?mode=autodemo&bg=${meta.defaultPreviewBg}`}
                           />
-                        </button>
+                        ) : component.hasThumbnail ? (
+                          <img
+                            src={`/api/thumbnails/${meta.slug}?v=${encodeURIComponent(meta.updatedAt)}`}
+                            alt={meta.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="text-center p-4">
+                            <Sparkles className="w-6 h-6 mx-auto mb-2 text-indigo-400 opacity-80" />
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                              {activeCaptureJob?.slug === meta.slug
+                                ? "Gerando capa..."
+                                : "Passe o mouse para ver o Auto-Demo"}
+                            </p>
+                          </div>
+                        )}
+
+                        {/* Expanded Hover Action Overlay */}
+                        {isHovered && (
+                          <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent flex items-center justify-end gap-2">
+                            {selectedProjectPath && (
+                              <button
+                                type="button"
+                                title={`Remover deste ${selectedProjectPath.includes("/") ? "subpasta" : "projeto"}`}
+                                aria-label={`Remover ${meta.name} de ${selectedProjectPath}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleUnlinkFromCurrentProject(meta.slug);
+                                }}
+                                className="p-2 rounded-lg bg-zinc-800/90 hover:bg-amber-600 text-zinc-200 hover:text-white cursor-pointer"
+                              >
+                                <FolderMinus className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Editar componente direto sem abrir preview"
+                              aria-label={`Editar ${meta.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditorState({ mode: "edit", component });
+                              }}
+                              className="p-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openComponentModal(component);
+                              }}
+                              className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow cursor-pointer"
+                            >
+                              Abrir
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                        <span className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
-                          {meta.category}
-                        </span>
-                        {meta.styling.map((st) => (
-                          <span
-                            key={st}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-500 dark:text-indigo-300"
-                          >
-                            {st}
-                          </span>
-                        ))}
-                        {meta.staticHoverOnly && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-500 dark:text-zinc-400">
-                            Estático
-                          </span>
-                        )}
-                        {component.metaWarning && (
-                          <span
-                            title={component.metaWarning}
-                            className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30"
-                          >
-                            <AlertTriangle className="w-2.5 h-2.5" />
-                            meta.json inválido
-                          </span>
-                        )}
-                        {query && matchedIn.includes("code") && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
-                            no código
-                          </span>
-                        )}
-                        {query && matchedIn.includes("prompt") && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400">
-                            no prompt
-                          </span>
-                        )}
+
+                      {/* Card Footer */}
+                      <div className="p-4 flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-sm font-semibold truncate">{meta.name}</h3>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void toggleFavorite(meta.slug);
+                              }}
+                              aria-label={
+                                meta.favorite
+                                  ? `Remover ${meta.name} dos favoritos`
+                                  : `Favoritar ${meta.name}`
+                              }
+                              title={
+                                meta.favorite
+                                  ? "Remover dos favoritos"
+                                  : "Adicionar aos favoritos"
+                              }
+                              className="p-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
+                            >
+                              <Star
+                                className={`w-4 h-4 transition-colors ${
+                                  meta.favorite
+                                    ? "text-amber-400 fill-amber-400"
+                                    : "text-zinc-400 hover:text-amber-400"
+                                }`}
+                              />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            {visibleTags.map((tag) => (
+                              <span
+                                key={tag.label}
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                  tag.locked
+                                    ? "bg-indigo-500/10 text-indigo-500 dark:text-indigo-300"
+                                    : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
+                                }`}
+                              >
+                                {tag.locked ? tag.label : `#${tag.label}`}
+                              </span>
+                            ))}
+                            {extraTagsCount > 0 && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                                +{extraTagsCount}
+                              </span>
+                            )}
+                            {meta.staticHoverOnly && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-500 dark:text-zinc-400">
+                                Estático
+                              </span>
+                            )}
+                            {component.metaWarning && (
+                              <span
+                                title={component.metaWarning}
+                                className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30"
+                              >
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                meta.json inválido
+                              </span>
+                            )}
+                            {query && matchedIn.includes("code") && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                                no código
+                              </span>
+                            )}
+                            {query && matchedIn.includes("prompt") && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400">
+                                no prompt
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
-              );
-            })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </main>
       </div>
 
       {/* Large Component Modal */}
       {activeComponent && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
+          className={`fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6 ${
+            optimized ? "" : "animate-vault-backdrop"
+          }`}
           onClick={() => setActiveComponent(null)}
         >
           <div
-            className="w-full max-w-6xl max-h-[92vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl flex flex-col overflow-hidden"
+            className={`w-full max-w-6xl max-h-[92vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl flex flex-col overflow-hidden ${
+              optimized ? "" : "animate-vault-modal"
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
               <div className="min-w-0">
-                <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-lg font-bold">{activeComponent.meta.name}</h2>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-500 dark:text-indigo-300">
-                    {activeComponent.meta.category}
-                  </span>
+                  {getEffectiveComponentTags(
+                    activeComponent.meta,
+                    canonicalUserTagMap
+                  ).map((tag) => (
+                    <span
+                      key={tag.label}
+                      className={`text-[11px] px-2 py-0.5 rounded-full ${
+                        tag.locked
+                          ? "bg-indigo-500/15 text-indigo-500 dark:text-indigo-300"
+                          : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
+                      }`}
+                    >
+                      {tag.locked ? tag.label : `#${tag.label}`}
+                    </span>
+                  ))}
                 </div>
                 {activeComponent.meta.description && (
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
@@ -899,7 +1292,13 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDeleteTarget(activeComponent)}
+                  onClick={() =>
+                    setDeleteTarget({
+                      kind: "components",
+                      slugs: [activeComponent.meta.slug],
+                      label: activeComponent.meta.name,
+                    })
+                  }
                   className="px-3 py-1.5 rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -918,7 +1317,7 @@ export function App() {
 
             {/* Interactive Preview Stage Toolbar */}
             <div className="px-6 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 flex items-center justify-between flex-wrap gap-3">
-              {/* Viewport Controls (Resource 1) */}
+              {/* Viewport Controls */}
               <div className="flex items-center gap-1 bg-zinc-200/70 dark:bg-zinc-800 p-1 rounded-lg text-xs">
                 <button
                   type="button"
@@ -955,7 +1354,7 @@ export function App() {
                 </button>
               </div>
 
-              {/* Background Switch: Only Branco or Escuro */}
+              {/* Background Switch */}
               <div className="flex items-center gap-2">
                 <div className="flex items-center gap-1 bg-zinc-200/70 dark:bg-zinc-800 p-1 rounded-lg text-xs">
                   <button
@@ -1034,7 +1433,7 @@ export function App() {
               </div>
             </div>
 
-            {/* Bottom Tabs: Code (with TSX | JSX Switch), Prompt, Props */}
+            {/* Bottom Tabs */}
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <div className="px-6 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-xs font-medium">
@@ -1096,7 +1495,6 @@ export function App() {
                 {modalTab === "code" && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      {/* Multi-file tabs */}
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {Object.keys(activeComponent.files).map((fileName) => (
                           <button
@@ -1114,7 +1512,6 @@ export function App() {
                         ))}
                       </div>
 
-                      {/* TSX | JSX Switch + Copy Code Button */}
                       <div className="flex items-center gap-2">
                         {(selectedFile.endsWith(".tsx") ||
                           selectedFile.endsWith(".ts")) && (
@@ -1233,155 +1630,79 @@ export function App() {
         </div>
       )}
 
-      {/* Timestamped Error Logs & Server Status Modal */}
-      {showLogsModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
-          onClick={() => setShowLogsModal(false)}
-        >
-          <div
-            className="w-full max-w-3xl rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-sm font-bold">
-                  Logs & Status do Servidor (<code>logs/error.log</code>)
-                </h3>
-                <div className="mt-1 flex items-center gap-2 text-xs">
-                  <span
-                    className={`inline-block w-2 h-2 rounded-full ${
-                      serverStopped ? "bg-zinc-400" : "bg-emerald-500"
-                    }`}
-                  />
-                  <span className="text-zinc-500 dark:text-zinc-400">
-                    {serverStopped
-                      ? "Servidor local encerrado."
-                      : "Servidor local ativo em http://localhost:5177"}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLogsModal(false)}
-                aria-label="Fechar logs"
-                className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <pre className="p-4 rounded-xl bg-zinc-900 text-zinc-200 text-xs font-mono max-h-80 overflow-auto">
-              {errorLogs.length > 0
-                ? errorLogs.join("\n")
-                : "Nenhum erro registrado até o momento."}
-            </pre>
+      {/* Tags Modal */}
+      <TagsModal
+        open={showTagsModal}
+        optimizedMode={optimized}
+        tagFacets={facets.tagFacets}
+        selectedTags={selectedTags}
+        onToggleTag={handleToggleTagFilter}
+        onCreateTag={handleCreateTag}
+        onRequestDeleteTag={handleRequestDeleteTag}
+        onClose={() => setShowTagsModal(false)}
+      />
 
-            <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
-              <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                Quando iniciado pelo atalho da Área de Trabalho, o servidor roda em
-                segundo plano sem janela visível.
-              </span>
+      {/* Settings Modal */}
+      <SettingsModal
+        open={showSettingsModal}
+        settings={settings}
+        tagFacets={facets.tagFacets}
+        errorLogs={errorLogs}
+        serverStopped={serverStopped}
+        onRefreshLogs={refreshLogs}
+        onUpdateSettings={handleUpdateSettings}
+        onImportSuccess={(result) => {
+          setTaxonomies(normalizeClientTaxonomies(result.taxonomies));
+          void fetchCatalog(query);
+        }}
+        onShutdownServer={handleShutdownServer}
+        onClose={() => setShowSettingsModal(false)}
+      />
 
-              {serverStopped ? (
-                <span className="text-xs font-semibold text-amber-500">
-                  Processo encerrado com segurança.
-                </span>
-              ) : confirmingShutdown ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isShuttingDown}
-                    onClick={() => setConfirmingShutdown(false)}
-                    className="px-3 py-1.5 rounded-lg text-xs border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isShuttingDown}
-                    onClick={() => void handleConfirmShutdown()}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-500 text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    <span>
-                      {isShuttingDown ? "Encerrando..." : "Confirmar Encerramento"}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmingShutdown(true)}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium border border-red-500/30 text-red-500 hover:bg-red-500/10 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Power className="w-3.5 h-3.5" />
-                  <span>Encerrar Servidor</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Bulk Assign / Link Existing Modal */}
+      <BulkAssignModal
+        state={bulkAssignState}
+        optimizedMode={optimized}
+        allItems={items}
+        taxonomies={taxonomies}
+        onApplied={(result) => {
+          setTaxonomies(normalizeClientTaxonomies(result.taxonomies));
+          void fetchCatalog(query);
+        }}
+        onClose={() => setBulkAssignState(null)}
+      />
 
       {/* Create / Edit Multi-File Component Modal */}
       {editorState && (
         <ComponentEditorModal
           mode={editorState.mode}
           initialComponent={editorState.component}
-          availableCategories={taxonomies.categories}
-          availableCollections={taxonomies.collections}
+          availableTags={taxonomies.tags}
+          availableProjects={taxonomies.projects}
+          defaultPreviewBgSetting={settings.defaultPreviewBg}
+          optimizedMode={optimized}
           onClose={() => setEditorState(null)}
           onSaved={(saved) => void handleEditorSaved(saved)}
         />
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-6"
-          onClick={() => setDeleteTarget(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-red-500 flex items-center gap-2">
-                <Trash2 className="w-4 h-4" /> Excluir Componente
-              </h3>
-              <p className="text-sm text-zinc-600 dark:text-zinc-300">
-                Tem certeza que deseja excluir{" "}
-                <strong>{deleteTarget.meta.name}</strong>? Todos os arquivos em{" "}
-                <code className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-xs">
-                  library/{deleteTarget.meta.slug}/
-                </code>{" "}
-                serão removidos permanentemente do disco.
-              </p>
-            </div>
+      {/* Unified Delete Confirmation Modal */}
+      <DeleteConfirmModal
+        target={deleteTarget}
+        isSubmitting={isDeleting}
+        optimizedMode={optimized}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={(deleteLinked) => void handleConfirmDelete(deleteLinked)}
+      />
 
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl text-xs font-medium border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => void confirmDeleteComponent()}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white cursor-pointer"
-              >
-                {isDeleting ? "Excluindo..." : "Confirmar Exclusão"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Undo Toast Stack (10s window) */}
+      <UndoToastStack
+        items={undoItems}
+        onUndo={(id) => void handleUndoTrash(id)}
+        onExpire={handleExpireTrash}
+      />
 
-      {/* Hidden Background Thumbnail Capture Iframe (max 1 at a time) */}
+      {/* Hidden Background Thumbnail Capture Iframe */}
       {activeCaptureJob && (
         <iframe
           key={`${activeCaptureJob.slug}-${activeCaptureJob.nonce}`}

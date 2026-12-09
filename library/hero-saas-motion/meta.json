@@ -4,9 +4,7 @@
   "description": "Hero em duas colunas com classes Tailwind JIT dinâmicas, Framer Motion e utilitário cn().",
   "category": "Hero",
   "tags": [
-    "hero",
-    "framer-motion",
-    "tailwind",
+    "Hero",
     "desktop"
   ],
   "collections": [

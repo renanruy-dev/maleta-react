@@ -2,12 +2,13 @@
   "slug": "confetti-celebration",
   "name": "Confetti Celebration Button",
   "description": "Botão estilizado com class-variance-authority e efeito canvas-confetti resolvidos via Import Map externo.",
-  "category": "Botões",
+  "category": "confetti",
   "tags": [
     "confetti",
     "cva",
     "externo",
-    "interativo"
+    "interativo",
+    "Botões"
   ],
   "collections": [
     "Base Design System"

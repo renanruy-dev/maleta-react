@@ -1,4 +1,25 @@
 {
-  "categories": ["Hero", "Botões", "Cards", "Navbar", "Pricing", "Inputs", "Footer"],
-  "collections": ["Base Design System"]
+  "tags": [
+    "Botões",
+    "Cards",
+    "confetti",
+    "contador",
+    "cva",
+    "desktop",
+    "externo",
+    "Footer",
+    "Hero",
+    "Inputs",
+    "interativo",
+    "metricas",
+    "multi-arquivo",
+    "Navbar",
+    "Pricing",
+    "Sidebar"
+  ],
+  "projects": [
+    "Base Design System",
+    "teste"
+  ],
+  "seededDefaultTags": true
 }

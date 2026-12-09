@@ -2,11 +2,11 @@
   "slug": "metric-card-modules",
   "name": "Metric Card CSS Modules",
   "description": "Cartão de métricas multi-arquivo usando apenas CSS Modules, CSS puro, custom hook, dados locais e subcomponente.",
-  "category": "Cards",
+  "category": "multi-arquivo",
   "tags": [
-    "css-modules",
     "multi-arquivo",
-    "metricas"
+    "metricas",
+    "Cards"
   ],
   "collections": [
     "Base Design System"

@@ -1,14 +1,31 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  CatalogSortBy,
   ComponentMeta,
   ComponentRecord,
   PreviewBackground,
   SearchResultItem,
   TaxonomyStore,
+  ThemePreference,
+  TrashSummary,
+  TrashTargetKind,
+  VaultSettings,
 } from "../src/shared/types";
 import { analyzeComponentFiles } from "../src/lib/code-tools";
+import {
+  DEFAULT_USER_TAGS,
+  getProjectRoot,
+  isReservedStackAlias,
+  normalizeProjectPath,
+  tagKey,
+} from "../src/lib/tags";
+import { VaultValidationError } from "./errors";
 import type { VaultLogger } from "./logger";
+import { createZipArchive, extractZipArchive } from "./zip";
+
+export { VaultValidationError };
 
 export interface SaveComponentInput {
   slug?: string;
@@ -27,13 +44,52 @@ export interface SaveComponentInput {
   files: Record<string, string>;
 }
 
-export type TaxonomyKind = "category" | "collection";
+export type TaxonomyKind = "tag" | "project";
 
 export type TaxonomyUpdateInput =
   | { action: "add"; kind: TaxonomyKind; name: string }
   | { action: "rename"; kind: TaxonomyKind; from: string; to: string }
-  | { action: "remove"; kind: TaxonomyKind; name: string }
-  | { categories?: string[]; collections?: string[] };
+  | {
+      action: "remove";
+      kind: TaxonomyKind;
+      name: string;
+      deleteLinkedComponents?: boolean;
+    }
+  | { tags?: string[]; projects?: string[]; seededDefaultTags?: boolean };
+
+export interface BulkUpdateInput {
+  slugs: string[];
+  addProjects?: string[];
+  removeProjects?: string[];
+  addTags?: string[];
+  removeTags?: string[];
+}
+
+export type StageDeleteInput =
+  | { kind: "components"; slugs: string[] }
+  | { kind: "project"; name: string; deleteLinkedComponents: boolean }
+  | { kind: "subfolder"; name: string; deleteLinkedComponents: boolean }
+  | { kind: "tag"; name: string; deleteLinkedComponents: boolean };
+
+export interface ImportZipResult {
+  importedSlugs: string[];
+  taxonomies: TaxonomyStore;
+  items: SearchResultItem[];
+}
+
+export interface StageDeleteResult {
+  trash: TrashSummary;
+  taxonomies: TaxonomyStore;
+  settings: VaultSettings;
+  items: SearchResultItem[];
+}
+
+export interface RestoreTrashResult {
+  restored: boolean;
+  taxonomies: TaxonomyStore;
+  settings: VaultSettings;
+  items: SearchResultItem[];
+}
 
 export interface VaultStorage {
   listComponents(): ComponentRecord[];
@@ -45,12 +101,48 @@ export interface VaultStorage {
   searchComponents(query: string): SearchResultItem[];
   getTaxonomies(): TaxonomyStore;
   updateTaxonomies(input: TaxonomyUpdateInput): TaxonomyStore;
+  bulkUpdateComponents(input: BulkUpdateInput): {
+    updatedCount: number;
+    taxonomies: TaxonomyStore;
+    items: SearchResultItem[];
+  };
+  stageDelete(input: StageDeleteInput): StageDeleteResult;
+  restoreTrash(trashId: string): RestoreTrashResult | null;
+  purgeTrash(trashId: string): boolean;
+  getSettings(): VaultSettings;
+  updateSettings(partial: Partial<VaultSettings>): VaultSettings;
+  createBackupZip(): Buffer;
+  createExportZip(slugs: string[]): Buffer;
+  importZip(zipBuffer: Buffer, conflictMode?: "rename" | "overwrite"): ImportZipResult;
 }
 
-export class VaultValidationError extends Error {}
+interface TrashManifest {
+  trashId: string;
+  kind: TrashTargetKind;
+  label: string;
+  deletedComponentsCount: number;
+  unlinkedComponentsCount: number;
+  expiresAt: number;
+  serverPurgeAt: number;
+  previousTaxonomies: TaxonomyStore;
+  previousSettings: VaultSettings;
+  movedSlugs: string[];
+  modifiedMetas: Array<{ slug: string; previousMetaRaw: string }>;
+}
 
 const CODE_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js", ".css"]);
 const RESERVED_FILE_NAMES = new Set(["meta.json", "prompt.md", "thumbnail.webp"]);
+const VALID_THEMES = new Set<ThemePreference>(["dark", "light", "system"]);
+const VALID_SORTS = new Set<CatalogSortBy>(["recent", "name", "favorites"]);
+const VALID_PREVIEW_BGS = new Set<PreviewBackground>(["dark", "light"]);
+
+const DEFAULT_SETTINGS: VaultSettings = {
+  theme: "dark",
+  defaultSortBy: "recent",
+  defaultTag: null,
+  defaultPreviewBg: "dark",
+  optimizedMode: false,
+};
 
 function normalizeStringList(items?: string[]): string[] {
   if (!items) return [];
@@ -58,11 +150,58 @@ function normalizeStringList(items?: string[]): string[] {
   const result: string[] = [];
   for (const item of items) {
     const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
+    if (!trimmed) continue;
+    const key = tagKey(trimmed);
+    if (seen.has(key)) continue;
+    seen.add(key);
     result.push(trimmed);
   }
   return result;
+}
+
+function normalizeProjectList(items?: string[]): string[] {
+  if (!items) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    const norm = normalizeProjectPath(item);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    result.push(norm);
+  }
+  return result;
+}
+
+function ensureParentProjects(projects: string[]): string[] {
+  const set = new Set<string>();
+  for (const raw of projects) {
+    const norm = normalizeProjectPath(raw);
+    if (!norm) continue;
+    set.add(getProjectRoot(norm));
+    set.add(norm);
+  }
+  return Array.from(set).sort((a, b) =>
+    a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+  );
+}
+
+function validateProjectSegmentInput(raw: string, allowSlash: boolean): string {
+  if (raw.includes("\\")) {
+    throw new VaultValidationError("O nome do projeto ou subpasta não pode conter '\\'.");
+  }
+  const parts = raw
+    .split("/")
+    .map((p) => p.trim());
+  if (parts.some((p) => !p)) {
+    throw new VaultValidationError("Informe um nome válido para o projeto ou subpasta.");
+  }
+  if (!allowSlash && parts.length > 1) {
+    throw new VaultValidationError("O nome individual não pode conter '/'.");
+  }
+  if (parts.length > 2) {
+    throw new VaultValidationError("Apenas 1 nível de subpasta é suportado (Projeto/Subpasta).");
+  }
+  return parts.join("/");
 }
 
 function sanitizeInputFiles(files: Record<string, string>): Record<string, string> {
@@ -94,12 +233,14 @@ function sanitizeInputFiles(files: Record<string, string>): Record<string, strin
 }
 
 export function slugify(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "component";
+  return (
+    value
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "component"
+  );
 }
 
 function humanizeSlug(slug: string): string {
@@ -122,11 +263,34 @@ function detectEntryFile(files: Record<string, string>): string {
   return candidates[0] ?? Object.keys(files)[0] ?? "Component.tsx";
 }
 
+function moveDirectory(src: string, dest: string): void {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try {
+    fs.renameSync(src, dest);
+  } catch {
+    fs.cpSync(src, dest, { recursive: true });
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+}
+
 export function createVaultStorage(
   libraryDir: string,
   logger: VaultLogger
 ): VaultStorage {
   fs.mkdirSync(libraryDir, { recursive: true });
+  const taxPath = path.join(libraryDir, "_taxonomies.json");
+  const settingsPath = path.join(libraryDir, "_settings.json");
+  const trashRootDir = path.join(libraryDir, "_trash");
+  const purgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function listComponentDirs(): string[] {
+    if (!fs.existsSync(libraryDir)) return [];
+    return fs
+      .readdirSync(libraryDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith("_") && !d.name.startsWith("."))
+      .map((d) => d.name)
+      .sort();
+  }
 
   function readComponentFolder(slug: string): ComponentRecord | null {
     const dir = path.join(libraryDir, slug);
@@ -195,6 +359,8 @@ export function createVaultStorage(
         ...fallbackMeta,
         ...parsed,
         slug,
+        tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+        collections: Array.isArray(parsed.collections) ? parsed.collections : [],
         dependencies: analysis.dependencies,
         styling: analysis.styling,
       };
@@ -222,13 +388,7 @@ export function createVaultStorage(
   }
 
   function listComponents(): ComponentRecord[] {
-    if (!fs.existsSync(libraryDir)) return [];
-    const dirs = fs
-      .readdirSync(libraryDir, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && !d.name.startsWith("_") && !d.name.startsWith("."))
-      .map((d) => d.name)
-      .sort();
-
+    const dirs = listComponentDirs();
     const items: ComponentRecord[] = [];
     for (const slug of dirs) {
       const rec = readComponentFolder(slug);
@@ -236,6 +396,199 @@ export function createVaultStorage(
     }
     return items;
   }
+
+  function getKnownDependencyKeys(items?: ComponentRecord[]): Set<string> {
+    const deps = new Set<string>();
+    for (const item of items ?? listComponents()) {
+      for (const dep of item.meta.dependencies) {
+        const key = tagKey(dep);
+        if (key) deps.add(key);
+      }
+    }
+    return deps;
+  }
+
+  function readTaxonomiesRaw(): Partial<TaxonomyStore> & {
+    categories?: string[];
+    collections?: string[];
+  } {
+    if (!fs.existsSync(taxPath)) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(taxPath, "utf-8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Partial<TaxonomyStore> & {
+          categories?: string[];
+          collections?: string[];
+        };
+      }
+    } catch (err) {
+      logger.error("VAULT:taxonomies", "Erro ao ler _taxonomies.json", String(err));
+    }
+    return {};
+  }
+
+  function writeTaxonomiesFile(store: TaxonomyStore): void {
+    const knownDeps = getKnownDependencyKeys();
+    const filteredTags = normalizeStringList(store.tags).filter(
+      (t) => !isReservedStackAlias(t, knownDeps)
+    );
+    const payload: TaxonomyStore = {
+      tags: filteredTags.sort((a, b) =>
+        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+      ),
+      projects: ensureParentProjects(store.projects),
+      seededDefaultTags: store.seededDefaultTags ?? true,
+    };
+    fs.writeFileSync(taxPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+  }
+
+  function ensureMigrated(): void {
+    const raw = readTaxonomiesRaw();
+    const hasLegacyKeys =
+      Array.isArray(raw.categories) || Array.isArray(raw.collections);
+    const needsMigration =
+      !fs.existsSync(taxPath) || raw.seededDefaultTags !== true || hasLegacyKeys;
+
+    if (!needsMigration) return;
+
+    const components = listComponents();
+    const knownDeps = getKnownDependencyKeys(components);
+    const tagMap = new Map<string, string>();
+    const addTagCandidate = (candidate: string) => {
+      const trimmed = candidate.trim();
+      if (!trimmed || trimmed === "Geral") return;
+      if (isReservedStackAlias(trimmed, knownDeps)) return;
+      const key = tagKey(trimmed);
+      if (!tagMap.has(key)) {
+        tagMap.set(key, trimmed);
+      }
+    };
+
+    if (raw.seededDefaultTags !== true) {
+      for (const def of DEFAULT_USER_TAGS) {
+        addTagCandidate(def);
+      }
+    }
+    for (const cat of raw.categories ?? []) {
+      addTagCandidate(cat);
+    }
+    for (const t of raw.tags ?? []) {
+      addTagCandidate(t);
+    }
+
+    const projectSet = new Set<string>();
+    for (const col of raw.collections ?? []) {
+      const norm = normalizeProjectPath(col);
+      if (norm) {
+        projectSet.add(getProjectRoot(norm));
+        projectSet.add(norm);
+      }
+    }
+    for (const proj of raw.projects ?? []) {
+      const norm = normalizeProjectPath(proj);
+      if (norm) {
+        projectSet.add(getProjectRoot(norm));
+        projectSet.add(norm);
+      }
+    }
+
+    // Also register tags/categories from valid components and migrate meta.category -> meta.tags
+    for (const comp of components) {
+      if (comp.metaWarning) continue;
+      const metaPath = path.join(libraryDir, comp.meta.slug, "meta.json");
+      if (!fs.existsSync(metaPath)) continue;
+
+      const compDepsLower = new Set(comp.meta.dependencies.map((d) => tagKey(d)));
+      const nextTagsRaw: string[] = [...comp.meta.tags];
+      if (
+        comp.meta.category &&
+        comp.meta.category.trim() &&
+        comp.meta.category.trim() !== "Geral"
+      ) {
+        nextTagsRaw.push(comp.meta.category.trim());
+      }
+
+      for (const t of nextTagsRaw) {
+        addTagCandidate(t);
+      }
+
+      const cleanedTags: string[] = [];
+      const seenCompTags = new Set<string>();
+      for (const t of nextTagsRaw) {
+        const trimmed = t.trim();
+        if (!trimmed) continue;
+        if (isReservedStackAlias(trimmed, compDepsLower) || isReservedStackAlias(trimmed, knownDeps)) {
+          continue;
+        }
+        const key = tagKey(trimmed);
+        if (seenCompTags.has(key)) continue;
+        seenCompTags.add(key);
+        cleanedTags.push(tagMap.get(key) ?? trimmed);
+      }
+
+      const cleanedProjects = normalizeProjectList(comp.meta.collections);
+      for (const p of cleanedProjects) {
+        projectSet.add(getProjectRoot(p));
+        projectSet.add(p);
+      }
+
+      const nextCategory = cleanedTags[0] || "Geral";
+      const tagsChanged =
+        JSON.stringify(cleanedTags) !== JSON.stringify(comp.meta.tags);
+      const projectsChanged =
+        JSON.stringify(cleanedProjects) !== JSON.stringify(comp.meta.collections);
+      const categoryChanged = nextCategory !== comp.meta.category;
+
+      if (tagsChanged || projectsChanged || categoryChanged) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ComponentMeta;
+          parsed.tags = cleanedTags;
+          parsed.collections = cleanedProjects;
+          parsed.category = nextCategory;
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        } catch {
+          // Never overwrite broken meta.json
+        }
+      }
+    }
+
+    writeTaxonomiesFile({
+      tags: Array.from(tagMap.values()),
+      projects: Array.from(projectSet),
+      seededDefaultTags: true,
+    });
+  }
+
+  function purgeExpiredTrash(): void {
+    if (!fs.existsSync(trashRootDir)) return;
+    const now = Date.now();
+    for (const entry of fs.readdirSync(trashRootDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const itemDir = path.join(trashRootDir, entry.name);
+      const manifestPath = path.join(itemDir, "manifest.json");
+      let shouldRemove = false;
+      if (!fs.existsSync(manifestPath)) {
+        shouldRemove = true;
+      } else {
+        try {
+          const manifest = JSON.parse(
+            fs.readFileSync(manifestPath, "utf-8")
+          ) as Partial<TrashManifest>;
+          if (typeof manifest.serverPurgeAt !== "number" || manifest.serverPurgeAt <= now) {
+            shouldRemove = true;
+          }
+        } catch {
+          shouldRemove = true;
+        }
+      }
+      if (shouldRemove) {
+        fs.rmSync(itemDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  ensureMigrated();
+  purgeExpiredTrash();
 
   function resolveUniqueSlug(baseSlug: string): string {
     let candidate = baseSlug;
@@ -245,6 +598,153 @@ export function createVaultStorage(
       suffix += 1;
     }
     return candidate;
+  }
+
+  function getSettings(): VaultSettings {
+    if (!fs.existsSync(settingsPath)) {
+      return { ...DEFAULT_SETTINGS };
+    }
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(settingsPath, "utf-8")
+      ) as Partial<VaultSettings>;
+      return {
+        theme: parsed.theme && VALID_THEMES.has(parsed.theme)
+          ? parsed.theme
+          : DEFAULT_SETTINGS.theme,
+        defaultSortBy: parsed.defaultSortBy && VALID_SORTS.has(parsed.defaultSortBy)
+          ? parsed.defaultSortBy
+          : DEFAULT_SETTINGS.defaultSortBy,
+        defaultTag:
+          typeof parsed.defaultTag === "string" && parsed.defaultTag.trim()
+            ? parsed.defaultTag.trim()
+            : null,
+        defaultPreviewBg:
+          parsed.defaultPreviewBg && VALID_PREVIEW_BGS.has(parsed.defaultPreviewBg)
+            ? parsed.defaultPreviewBg
+            : DEFAULT_SETTINGS.defaultPreviewBg,
+        optimizedMode:
+          typeof parsed.optimizedMode === "boolean"
+            ? parsed.optimizedMode
+            : DEFAULT_SETTINGS.optimizedMode,
+      };
+    } catch (err) {
+      logger.error("VAULT:settings", "Erro ao ler _settings.json", String(err));
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function updateSettings(partial: Partial<VaultSettings>): VaultSettings {
+    const current = getSettings();
+    const next: VaultSettings = {
+      theme:
+        partial.theme !== undefined
+          ? VALID_THEMES.has(partial.theme)
+            ? partial.theme
+            : (() => {
+                throw new VaultValidationError("Tema inválido.");
+              })()
+          : current.theme,
+      defaultSortBy:
+        partial.defaultSortBy !== undefined
+          ? VALID_SORTS.has(partial.defaultSortBy)
+            ? partial.defaultSortBy
+            : (() => {
+                throw new VaultValidationError("Ordenação padrão inválida.");
+              })()
+          : current.defaultSortBy,
+      defaultTag:
+        partial.defaultTag !== undefined
+          ? typeof partial.defaultTag === "string" && partial.defaultTag.trim()
+            ? partial.defaultTag.trim()
+            : null
+          : current.defaultTag,
+      defaultPreviewBg:
+        partial.defaultPreviewBg !== undefined
+          ? VALID_PREVIEW_BGS.has(partial.defaultPreviewBg)
+            ? partial.defaultPreviewBg
+            : (() => {
+                throw new VaultValidationError("Fundo padrão de preview inválido.");
+              })()
+          : current.defaultPreviewBg,
+      optimizedMode:
+        partial.optimizedMode !== undefined
+          ? Boolean(partial.optimizedMode)
+          : current.optimizedMode,
+    };
+
+    fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2) + "\n", "utf-8");
+    logger.info("VAULT:settings", "Configurações atualizadas");
+    return next;
+  }
+
+  function getTaxonomies(): TaxonomyStore {
+    ensureMigrated();
+    const raw = readTaxonomiesRaw();
+    const components = listComponents();
+    const knownDeps = getKnownDependencyKeys(components);
+
+    const tagMap = new Map<string, string>();
+    for (const t of raw.tags ?? []) {
+      const trimmed = t.trim();
+      if (!trimmed || isReservedStackAlias(trimmed, knownDeps)) continue;
+      const key = tagKey(trimmed);
+      if (!tagMap.has(key)) tagMap.set(key, trimmed);
+    }
+
+    const projectSet = new Set<string>(ensureParentProjects(raw.projects ?? []));
+
+    for (const item of components) {
+      const compDeps = new Set(item.meta.dependencies.map((d) => tagKey(d)));
+      for (const t of item.meta.tags) {
+        const trimmed = t.trim();
+        if (
+          !trimmed ||
+          isReservedStackAlias(trimmed, compDeps) ||
+          isReservedStackAlias(trimmed, knownDeps)
+        ) {
+          continue;
+        }
+        const key = tagKey(trimmed);
+        if (!tagMap.has(key)) tagMap.set(key, trimmed);
+      }
+      for (const col of item.meta.collections) {
+        const norm = normalizeProjectPath(col);
+        if (norm) {
+          projectSet.add(getProjectRoot(norm));
+          projectSet.add(norm);
+        }
+      }
+    }
+
+    return {
+      tags: Array.from(tagMap.values()).sort((a, b) =>
+        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+      ),
+      projects: Array.from(projectSet).sort((a, b) =>
+        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+      ),
+      seededDefaultTags: raw.seededDefaultTags ?? true,
+    };
+  }
+
+  function updateValidComponentMetas(
+    mutator: (meta: ComponentMeta) => boolean
+  ): void {
+    for (const slug of listComponentDirs()) {
+      const metaPath = path.join(libraryDir, slug, "meta.json");
+      if (!fs.existsSync(metaPath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ComponentMeta;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        if (mutator(parsed)) {
+          parsed.updatedAt = new Date().toISOString();
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        }
+      } catch {
+        // Never overwrite corrupted meta.json files
+      }
+    }
   }
 
   function saveComponent(input: SaveComponentInput): ComponentRecord {
@@ -305,19 +805,42 @@ export function createVaultStorage(
       resolvedPreviewFile = existing.meta.previewFile;
     }
 
+    const currentTax = getTaxonomies();
+    const canonicalTagMap = new Map<string, string>();
+    for (const t of currentTax.tags) {
+      canonicalTagMap.set(tagKey(t), t);
+    }
+    const compDepsLower = new Set(analysis.dependencies.map((d) => tagKey(d)));
+
+    const rawTags =
+      input.tags !== undefined ? input.tags : existing?.meta.tags ?? [];
+    const normalizedTags: string[] = [];
+    const seenTags = new Set<string>();
+    for (const rawTag of rawTags) {
+      const trimmed = rawTag.trim();
+      if (!trimmed || isReservedStackAlias(trimmed, compDepsLower)) continue;
+      const key = tagKey(trimmed);
+      if (seenTags.has(key)) continue;
+      seenTags.add(key);
+      normalizedTags.push(canonicalTagMap.get(key) ?? trimmed);
+    }
+
+    const normalizedCollections =
+      input.collections !== undefined
+        ? normalizeProjectList(input.collections)
+        : normalizeProjectList(existing?.meta.collections ?? []);
+
     const meta: ComponentMeta = {
       slug,
       name: input.name.trim() || humanizeSlug(slug),
       description: input.description ?? existing?.meta.description ?? "",
-      category: input.category?.trim() || existing?.meta.category || "Geral",
-      tags:
-        input.tags !== undefined
-          ? normalizeStringList(input.tags)
-          : existing?.meta.tags ?? [],
-      collections:
-        input.collections !== undefined
-          ? normalizeStringList(input.collections)
-          : existing?.meta.collections ?? [],
+      category:
+        input.category?.trim() ||
+        normalizedTags[0] ||
+        (input.tags === undefined ? existing?.meta.category : undefined) ||
+        "Geral",
+      tags: normalizedTags,
+      collections: normalizedCollections,
       favorite: input.favorite ?? existing?.meta.favorite ?? false,
       entryFile: resolvedEntryFile,
       previewFile: resolvedPreviewFile,
@@ -431,6 +954,7 @@ export function createVaultStorage(
         ...component.meta.tags,
         ...component.meta.collections,
         ...component.meta.dependencies,
+        ...component.meta.styling,
       ]
         .join(" ")
         .toLowerCase();
@@ -457,170 +981,916 @@ export function createVaultStorage(
     return results;
   }
 
-  function getTaxonomies(): TaxonomyStore {
-    const taxPath = path.join(libraryDir, "_taxonomies.json");
-    let base: TaxonomyStore = { categories: [], collections: [] };
-    if (fs.existsSync(taxPath)) {
-      try {
-        base = JSON.parse(fs.readFileSync(taxPath, "utf-8")) as TaxonomyStore;
-      } catch (err) {
-        logger.error("VAULT:taxonomies", "Erro ao ler _taxonomies.json", String(err));
-      }
-    }
-
-    const categories = new Set<string>(base.categories ?? []);
-    const collections = new Set<string>(base.collections ?? []);
-    for (const item of listComponents()) {
-      if (item.meta.category) categories.add(item.meta.category);
-      for (const col of item.meta.collections) collections.add(col);
-    }
-
-    return {
-      categories: Array.from(categories).sort(),
-      collections: Array.from(collections).sort(),
-    };
-  }
-
-  function writeTaxonomiesFile(store: TaxonomyStore): void {
-    const taxPath = path.join(libraryDir, "_taxonomies.json");
-    const payload: TaxonomyStore = {
-      categories: normalizeStringList(store.categories).sort(),
-      collections: normalizeStringList(store.collections).sort(),
-    };
-    fs.writeFileSync(taxPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
-  }
-
-  function updateValidComponentMetas(
-    mutator: (meta: ComponentMeta) => boolean
-  ): void {
-    if (!fs.existsSync(libraryDir)) return;
-    const dirs = fs
-      .readdirSync(libraryDir, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && !d.name.startsWith("_") && !d.name.startsWith("."));
-
-    for (const dirEntry of dirs) {
-      const metaPath = path.join(libraryDir, dirEntry.name, "meta.json");
-      if (!fs.existsSync(metaPath)) continue;
-      try {
-        const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ComponentMeta;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-        if (mutator(parsed)) {
-          parsed.updatedAt = new Date().toISOString();
-          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
-        }
-      } catch {
-        // Never overwrite corrupted meta.json files
-      }
-    }
-  }
-
   function updateTaxonomies(input: TaxonomyUpdateInput): TaxonomyStore {
     const current = getTaxonomies();
+    const knownDeps = getKnownDependencyKeys();
 
     if ("action" in input) {
       if (input.action === "add") {
-        const name = input.name.trim();
-        if (!name) {
-          throw new VaultValidationError("Informe um nome válido para a taxonomia.");
+        const rawName = input.name.trim();
+        if (!rawName) {
+          throw new VaultValidationError("Informe um nome válido.");
         }
-        if (input.kind === "category") {
-          current.categories = normalizeStringList([...current.categories, name]);
-        } else {
-          current.collections = normalizeStringList([...current.collections, name]);
+
+        if (input.kind === "tag") {
+          if (isReservedStackAlias(rawName, knownDeps)) {
+            throw new VaultValidationError(
+              `"${rawName}" é uma tag de Stack & Dependências gerenciada automaticamente pelo sistema.`
+            );
+          }
+          const exists = current.tags.some((t) => tagKey(t) === tagKey(rawName));
+          if (!exists) {
+            current.tags = normalizeStringList([...current.tags, rawName]);
+            writeTaxonomiesFile(current);
+            logger.info("VAULT:taxonomies", `Tag adicionada: ${rawName}`);
+          }
+          return getTaxonomies();
         }
+
+        const projectPath = validateProjectSegmentInput(rawName, true);
+        current.projects = ensureParentProjects([...current.projects, projectPath]);
         writeTaxonomiesFile(current);
-        logger.info("VAULT:taxonomies", `Taxonomia adicionada (${input.kind}): ${name}`);
+        logger.info("VAULT:taxonomies", `Projeto/subpasta adicionado: ${projectPath}`);
         return getTaxonomies();
       }
 
       if (input.action === "rename") {
-        const from = input.from.trim();
-        const to = input.to.trim();
-        if (!from || !to) {
+        const fromRaw = input.from.trim();
+        const toRaw = input.to.trim();
+        if (!fromRaw || !toRaw) {
           throw new VaultValidationError(
-            "Informe os nomes atual e novo para renomear a taxonomia."
+            "Informe os nomes atual e novo para renomear."
           );
         }
-        if (from !== to) {
-          if (input.kind === "category") {
-            current.categories = normalizeStringList(
-              current.categories.map((c) => (c === from ? to : c))
+
+        if (input.kind === "tag") {
+          if (isReservedStackAlias(fromRaw, knownDeps) || isReservedStackAlias(toRaw, knownDeps)) {
+            throw new VaultValidationError(
+              "Tags de Stack & Dependências não podem ser renomeadas."
             );
-            if (!current.categories.includes(to)) {
-              current.categories.push(to);
-            }
-            updateValidComponentMetas((meta) => {
-              if (meta.category !== from) return false;
-              meta.category = to;
-              return true;
-            });
-          } else {
-            current.collections = normalizeStringList(
-              current.collections.map((c) => (c === from ? to : c))
-            );
-            if (!current.collections.includes(to)) {
-              current.collections.push(to);
-            }
-            updateValidComponentMetas((meta) => {
-              if (!Array.isArray(meta.collections) || !meta.collections.includes(from)) {
-                return false;
-              }
-              meta.collections = normalizeStringList(
-                meta.collections.map((col) => (col === from ? to : col))
-              );
-              return true;
-            });
           }
+          const fromKey = tagKey(fromRaw);
+          if (fromRaw !== toRaw) {
+            const withoutFrom = current.tags.filter((t) => tagKey(t) !== fromKey);
+            current.tags = normalizeStringList([...withoutFrom, toRaw]);
+            updateValidComponentMetas((meta) => {
+              const tags = Array.isArray(meta.tags) ? meta.tags : [];
+              if (!tags.some((t) => tagKey(t) === fromKey)) return false;
+              meta.tags = normalizeStringList(
+                tags.map((t) => (tagKey(t) === fromKey ? toRaw : t))
+              );
+              meta.category = meta.tags[0] || "Geral";
+              return true;
+            });
+            writeTaxonomiesFile(current);
+            const settings = getSettings();
+            if (settings.defaultTag && tagKey(settings.defaultTag) === fromKey) {
+              updateSettings({ defaultTag: toRaw });
+            }
+            logger.info("VAULT:taxonomies", `Tag renomeada: ${fromRaw} -> ${toRaw}`);
+          }
+          return getTaxonomies();
+        }
+
+        // Rename project or subfolder
+        const fromPath = validateProjectSegmentInput(fromRaw, true);
+        const isSubfolder = fromPath.includes("/");
+        const toPath = isSubfolder
+          ? toRaw.includes("/")
+            ? validateProjectSegmentInput(toRaw, true)
+            : `${getProjectRoot(fromPath)}/${validateProjectSegmentInput(toRaw, false)}`
+          : validateProjectSegmentInput(toRaw, false);
+
+        if (isSubfolder && !toPath.includes("/")) {
+          throw new VaultValidationError("O novo caminho da subpasta deve manter o projeto pai.");
+        }
+
+        if (fromPath !== toPath) {
+          const mapPath = (p: string): string => {
+            if (isSubfolder) {
+              return p === fromPath ? toPath : p;
+            }
+            if (p === fromPath) return toPath;
+            if (p.startsWith(`${fromPath}/`)) {
+              return `${toPath}/${p.slice(fromPath.length + 1)}`;
+            }
+            return p;
+          };
+
+          current.projects = ensureParentProjects(current.projects.map(mapPath));
+          if (!current.projects.includes(toPath)) {
+            current.projects = ensureParentProjects([...current.projects, toPath]);
+          }
+          updateValidComponentMetas((meta) => {
+            if (!Array.isArray(meta.collections)) return false;
+            let changed = false;
+            const mapped = meta.collections.map((col) => {
+              const norm = normalizeProjectPath(col);
+              const next = mapPath(norm);
+              if (next !== col) changed = true;
+              return next;
+            });
+            if (!changed) return false;
+            meta.collections = normalizeProjectList(mapped);
+            return true;
+          });
           writeTaxonomiesFile(current);
-          logger.info(
-            "VAULT:taxonomies",
-            `Taxonomia renomeada (${input.kind}): ${from} -> ${to}`
-          );
+          logger.info("VAULT:taxonomies", `Projeto renomeado: ${fromPath} -> ${toPath}`);
         }
         return getTaxonomies();
       }
 
       if (input.action === "remove") {
-        const name = input.name.trim();
-        if (!name) {
-          throw new VaultValidationError("Informe o nome da taxonomia a remover.");
+        const nameRaw = input.name.trim();
+        if (!nameRaw) {
+          throw new VaultValidationError("Informe o nome a remover.");
         }
-        if (input.kind === "category") {
-          current.categories = current.categories.filter((c) => c !== name);
-          updateValidComponentMetas((meta) => {
-            if (meta.category !== name) return false;
-            meta.category = "Geral";
-            return true;
-          });
-        } else {
-          current.collections = current.collections.filter((c) => c !== name);
-          updateValidComponentMetas((meta) => {
-            if (!Array.isArray(meta.collections) || !meta.collections.includes(name)) {
-              return false;
+        const deleteLinked = Boolean(input.deleteLinkedComponents);
+
+        if (input.kind === "tag") {
+          if (isReservedStackAlias(nameRaw, knownDeps)) {
+            throw new VaultValidationError(
+              "Tags de Stack & Dependências são padrão do sistema e não podem ser excluídas."
+            );
+          }
+          const targetKey = tagKey(nameRaw);
+          current.tags = current.tags.filter((t) => tagKey(t) !== targetKey);
+          if (deleteLinked) {
+            for (const comp of listComponents()) {
+              if (comp.metaWarning) continue;
+              if (comp.meta.tags.some((t) => tagKey(t) === targetKey)) {
+                deleteComponent(comp.meta.slug);
+              }
             }
-            meta.collections = meta.collections.filter((col) => col !== name);
+          } else {
+            updateValidComponentMetas((meta) => {
+              const tags = Array.isArray(meta.tags) ? meta.tags : [];
+              if (!tags.some((t) => tagKey(t) === targetKey)) return false;
+              meta.tags = tags.filter((t) => tagKey(t) !== targetKey);
+              meta.category = meta.tags[0] || "Geral";
+              return true;
+            });
+          }
+          writeTaxonomiesFile(current);
+          const settings = getSettings();
+          if (settings.defaultTag && tagKey(settings.defaultTag) === targetKey) {
+            updateSettings({ defaultTag: null });
+          }
+          logger.info("VAULT:taxonomies", `Tag removida: ${nameRaw}`);
+          return getTaxonomies();
+        }
+
+        const targetPath = validateProjectSegmentInput(nameRaw, true);
+        const isSubfolder = targetPath.includes("/");
+        const matchesTarget = (p: string) =>
+          isSubfolder ? p === targetPath : p === targetPath || p.startsWith(`${targetPath}/`);
+
+        current.projects = current.projects.filter((p) => !matchesTarget(p));
+        if (deleteLinked) {
+          for (const comp of listComponents()) {
+            if (comp.metaWarning) continue;
+            if (comp.meta.collections.some((c) => matchesTarget(normalizeProjectPath(c)))) {
+              deleteComponent(comp.meta.slug);
+            }
+          }
+        } else {
+          updateValidComponentMetas((meta) => {
+            if (!Array.isArray(meta.collections)) return false;
+            const next = meta.collections.filter(
+              (c) => !matchesTarget(normalizeProjectPath(c))
+            );
+            if (next.length === meta.collections.length) return false;
+            meta.collections = next;
             return true;
           });
         }
         writeTaxonomiesFile(current);
-        logger.info("VAULT:taxonomies", `Taxonomia removida (${input.kind}): ${name}`);
+        logger.info("VAULT:taxonomies", `Projeto removido: ${targetPath}`);
         return getTaxonomies();
       }
     }
 
     const nextStore: TaxonomyStore = {
-      categories:
-        input.categories !== undefined
-          ? normalizeStringList(input.categories)
-          : current.categories,
-      collections:
-        input.collections !== undefined
-          ? normalizeStringList(input.collections)
-          : current.collections,
+      tags:
+        input.tags !== undefined
+          ? normalizeStringList(input.tags).filter(
+              (t) => !isReservedStackAlias(t, knownDeps)
+            )
+          : current.tags,
+      projects:
+        input.projects !== undefined
+          ? ensureParentProjects(input.projects)
+          : current.projects,
+      seededDefaultTags: input.seededDefaultTags ?? true,
     };
     writeTaxonomiesFile(nextStore);
     logger.info("VAULT:taxonomies", "Arquivo _taxonomies.json atualizado");
     return getTaxonomies();
+  }
+
+  function bulkUpdateComponents(input: BulkUpdateInput): {
+    updatedCount: number;
+    taxonomies: TaxonomyStore;
+    items: SearchResultItem[];
+  } {
+    const slugSet = new Set(
+      (input.slugs ?? []).map((s) => path.basename(s).trim()).filter(Boolean)
+    );
+    if (slugSet.size === 0) {
+      throw new VaultValidationError("Selecione pelo menos um componente.");
+    }
+
+    const knownDeps = getKnownDependencyKeys();
+    const addProjects = (input.addProjects ?? [])
+      .map((p) => validateProjectSegmentInput(p, true))
+      .filter(Boolean);
+    const removeProjects = new Set(
+      (input.removeProjects ?? []).map((p) => normalizeProjectPath(p)).filter(Boolean)
+    );
+    const addTags = (input.addTags ?? [])
+      .map((t) => t.trim())
+      .filter((t) => t && !isReservedStackAlias(t, knownDeps));
+    const removeTagKeys = new Set(
+      (input.removeTags ?? []).map(tagKey).filter(Boolean)
+    );
+
+    const currentTax = getTaxonomies();
+    const canonicalTagMap = new Map<string, string>();
+    for (const t of currentTax.tags) {
+      canonicalTagMap.set(tagKey(t), t);
+    }
+    for (const t of addTags) {
+      if (!canonicalTagMap.has(tagKey(t))) {
+        canonicalTagMap.set(tagKey(t), t);
+      }
+    }
+
+    let updatedCount = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const slug of slugSet) {
+      const metaPath = path.join(libraryDir, slug, "meta.json");
+      if (!fs.existsSync(metaPath)) continue;
+      let parsed: ComponentMeta;
+      try {
+        parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ComponentMeta;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      } catch {
+        continue;
+      }
+
+      const existingCols = normalizeProjectList(
+        Array.isArray(parsed.collections) ? parsed.collections : []
+      );
+      const nextColSet = new Set<string>(existingCols);
+      for (const rem of removeProjects) {
+        if (!rem.includes("/")) {
+          for (const c of Array.from(nextColSet)) {
+            if (c === rem || c.startsWith(`${rem}/`)) {
+              nextColSet.delete(c);
+            }
+          }
+        } else {
+          nextColSet.delete(rem);
+        }
+      }
+      for (const addP of addProjects) {
+        nextColSet.add(addP);
+      }
+      const nextCollections = Array.from(nextColSet);
+
+      const existingTags = Array.isArray(parsed.tags) ? parsed.tags : [];
+      const nextTagMap = new Map<string, string>();
+      for (const t of existingTags) {
+        const trimmed = t.trim();
+        if (!trimmed) continue;
+        const k = tagKey(trimmed);
+        if (removeTagKeys.has(k) || isReservedStackAlias(trimmed, knownDeps)) continue;
+        nextTagMap.set(k, canonicalTagMap.get(k) ?? trimmed);
+      }
+      for (const t of addTags) {
+        const k = tagKey(t);
+        if (!removeTagKeys.has(k)) {
+          nextTagMap.set(k, canonicalTagMap.get(k) ?? t);
+        }
+      }
+      const nextTags = Array.from(nextTagMap.values());
+      const nextCategory = nextTags[0] || "Geral";
+
+      const changed =
+        JSON.stringify(nextCollections) !== JSON.stringify(existingCols) ||
+        JSON.stringify(nextTags) !== JSON.stringify(existingTags) ||
+        nextCategory !== parsed.category;
+
+      if (changed) {
+        parsed.collections = nextCollections;
+        parsed.tags = nextTags;
+        parsed.category = nextCategory;
+        parsed.updatedAt = nowIso;
+        fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        updatedCount += 1;
+      }
+    }
+
+    if (addProjects.length > 0 || addTags.length > 0) {
+      writeTaxonomiesFile({
+        tags: [...currentTax.tags, ...addTags],
+        projects: [...currentTax.projects, ...addProjects],
+        seededDefaultTags: true,
+      });
+    }
+
+    logger.info("VAULT:bulk", `Atualização em lote aplicada a ${updatedCount} componente(s)`);
+    return {
+      updatedCount,
+      taxonomies: getTaxonomies(),
+      items: searchComponents(""),
+    };
+  }
+
+  function scheduleTrashAutoPurge(trashId: string, delayMs = 15_000): void {
+    const existing = purgeTimers.get(trashId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      purgeTimers.delete(trashId);
+      const itemDir = path.join(trashRootDir, trashId);
+      if (fs.existsSync(itemDir)) {
+        fs.rmSync(itemDir, { recursive: true, force: true });
+        logger.info("VAULT:trash", `Item expirado expurgado definitivamente: ${trashId}`);
+      }
+    }, delayMs);
+    timer.unref();
+    purgeTimers.set(trashId, timer);
+  }
+
+  function stageDelete(input: StageDeleteInput): StageDeleteResult {
+    const trashId = `trash-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const itemTrashDir = path.join(trashRootDir, trashId);
+    const trashComponentsDir = path.join(itemTrashDir, "components");
+    fs.mkdirSync(trashComponentsDir, { recursive: true });
+
+    const previousTaxonomies = getTaxonomies();
+    const previousSettings = getSettings();
+    const knownDeps = getKnownDependencyKeys();
+    const movedSlugs: string[] = [];
+    const modifiedMetas: Array<{ slug: string; previousMetaRaw: string }> = [];
+
+    let label = "";
+
+    const moveCompToTrash = (slug: string) => {
+      const src = path.join(libraryDir, slug);
+      if (!fs.existsSync(src)) return;
+      moveDirectory(src, path.join(trashComponentsDir, slug));
+      movedSlugs.push(slug);
+    };
+
+    if (input.kind === "components") {
+      const uniqueSlugs = Array.from(
+        new Set(input.slugs.map((s) => path.basename(s).trim()).filter(Boolean))
+      ).filter((slug) => fs.existsSync(path.join(libraryDir, slug)));
+
+      if (uniqueSlugs.length === 0) {
+        fs.rmSync(itemTrashDir, { recursive: true, force: true });
+        throw new VaultValidationError("Nenhum componente encontrado para exclusão.");
+      }
+
+      if (uniqueSlugs.length === 1) {
+        const rec = readComponentFolder(uniqueSlugs[0]);
+        label = rec?.meta.name ?? uniqueSlugs[0];
+      } else {
+        label = `${uniqueSlugs.length} componentes`;
+      }
+
+      for (const slug of uniqueSlugs) {
+        moveCompToTrash(slug);
+      }
+    } else if (input.kind === "project") {
+      const target = validateProjectSegmentInput(input.name, false);
+      label = target;
+      const matches = (c: string) => c === target || c.startsWith(`${target}/`);
+
+      for (const slug of listComponentDirs()) {
+        const metaPath = path.join(libraryDir, slug, "meta.json");
+        if (!fs.existsSync(metaPath)) continue;
+        let parsed: ComponentMeta;
+        let rawMeta: string;
+        try {
+          rawMeta = fs.readFileSync(metaPath, "utf-8");
+          parsed = JSON.parse(rawMeta) as ComponentMeta;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        } catch {
+          continue;
+        }
+        const cols = Array.isArray(parsed.collections) ? parsed.collections : [];
+        const isLinked = cols.some((c) => matches(normalizeProjectPath(c)));
+        if (!isLinked) continue;
+
+        if (input.deleteLinkedComponents) {
+          moveCompToTrash(slug);
+        } else {
+          modifiedMetas.push({ slug, previousMetaRaw: rawMeta });
+          parsed.collections = cols.filter((c) => !matches(normalizeProjectPath(c)));
+          parsed.updatedAt = new Date().toISOString();
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        }
+      }
+
+      writeTaxonomiesFile({
+        ...previousTaxonomies,
+        projects: previousTaxonomies.projects.filter((p) => !matches(p)),
+      });
+    } else if (input.kind === "subfolder") {
+      const target = validateProjectSegmentInput(input.name, true);
+      if (!target.includes("/")) {
+        fs.rmSync(itemTrashDir, { recursive: true, force: true });
+        throw new VaultValidationError("Informe o caminho da subpasta no formato Projeto/Subpasta.");
+      }
+      label = target;
+
+      for (const slug of listComponentDirs()) {
+        const metaPath = path.join(libraryDir, slug, "meta.json");
+        if (!fs.existsSync(metaPath)) continue;
+        let parsed: ComponentMeta;
+        let rawMeta: string;
+        try {
+          rawMeta = fs.readFileSync(metaPath, "utf-8");
+          parsed = JSON.parse(rawMeta) as ComponentMeta;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        } catch {
+          continue;
+        }
+        const cols = Array.isArray(parsed.collections) ? parsed.collections : [];
+        const isLinked = cols.some((c) => normalizeProjectPath(c) === target);
+        if (!isLinked) continue;
+
+        if (input.deleteLinkedComponents) {
+          moveCompToTrash(slug);
+        } else {
+          modifiedMetas.push({ slug, previousMetaRaw: rawMeta });
+          parsed.collections = cols.filter((c) => normalizeProjectPath(c) !== target);
+          parsed.updatedAt = new Date().toISOString();
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        }
+      }
+
+      writeTaxonomiesFile({
+        ...previousTaxonomies,
+        projects: previousTaxonomies.projects.filter((p) => p !== target),
+      });
+    } else if (input.kind === "tag") {
+      const targetName = input.name.trim();
+      if (!targetName) {
+        fs.rmSync(itemTrashDir, { recursive: true, force: true });
+        throw new VaultValidationError("Informe o nome da tag a excluir.");
+      }
+      if (isReservedStackAlias(targetName, knownDeps)) {
+        fs.rmSync(itemTrashDir, { recursive: true, force: true });
+        throw new VaultValidationError(
+          "Tags de Stack & Dependências são padrão do sistema e não podem ser excluídas."
+        );
+      }
+      label = targetName;
+      const targetKey = tagKey(targetName);
+
+      for (const slug of listComponentDirs()) {
+        const metaPath = path.join(libraryDir, slug, "meta.json");
+        if (!fs.existsSync(metaPath)) continue;
+        let parsed: ComponentMeta;
+        let rawMeta: string;
+        try {
+          rawMeta = fs.readFileSync(metaPath, "utf-8");
+          parsed = JSON.parse(rawMeta) as ComponentMeta;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        } catch {
+          continue;
+        }
+        const tags = Array.isArray(parsed.tags) ? parsed.tags : [];
+        const hasInTags = tags.some((t) => tagKey(t) === targetKey);
+        const hasInCat =
+          typeof parsed.category === "string" &&
+          tagKey(parsed.category) === targetKey;
+        if (!hasInTags && !hasInCat) continue;
+
+        if (input.deleteLinkedComponents) {
+          moveCompToTrash(slug);
+        } else {
+          modifiedMetas.push({ slug, previousMetaRaw: rawMeta });
+          parsed.tags = tags.filter((t) => tagKey(t) !== targetKey);
+          parsed.category = parsed.tags[0] || "Geral";
+          parsed.updatedAt = new Date().toISOString();
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
+        }
+      }
+
+      writeTaxonomiesFile({
+        ...previousTaxonomies,
+        tags: previousTaxonomies.tags.filter((t) => tagKey(t) !== targetKey),
+      });
+
+      if (previousSettings.defaultTag && tagKey(previousSettings.defaultTag) === targetKey) {
+        updateSettings({ defaultTag: null });
+      }
+    }
+
+    const now = Date.now();
+    const manifest: TrashManifest = {
+      trashId,
+      kind: input.kind,
+      label,
+      deletedComponentsCount: movedSlugs.length,
+      unlinkedComponentsCount: modifiedMetas.length,
+      expiresAt: now + 10_000,
+      serverPurgeAt: now + 15_000,
+      previousTaxonomies,
+      previousSettings,
+      movedSlugs,
+      modifiedMetas,
+    };
+
+    fs.writeFileSync(
+      path.join(itemTrashDir, "manifest.json"),
+      JSON.stringify(manifest, null, 2) + "\n",
+      "utf-8"
+    );
+    scheduleTrashAutoPurge(trashId, 15_000);
+    logger.info(
+      "VAULT:trash",
+      `Exclusão movida para lixeira (${input.kind}): ${label} [${trashId}]`
+    );
+
+    return {
+      trash: {
+        trashId: manifest.trashId,
+        kind: manifest.kind,
+        label: manifest.label,
+        deletedComponentsCount: manifest.deletedComponentsCount,
+        unlinkedComponentsCount: manifest.unlinkedComponentsCount,
+        expiresAt: manifest.expiresAt,
+      },
+      taxonomies: getTaxonomies(),
+      settings: getSettings(),
+      items: searchComponents(""),
+    };
+  }
+
+  function restoreTrash(trashId: string): RestoreTrashResult | null {
+    const safeId = path.basename(trashId);
+    const itemTrashDir = path.join(trashRootDir, safeId);
+    const manifestPath = path.join(itemTrashDir, "manifest.json");
+    if (!fs.existsSync(manifestPath)) {
+      return null;
+    }
+
+    const existingTimer = purgeTimers.get(safeId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      purgeTimers.delete(safeId);
+    }
+
+    const manifest = JSON.parse(
+      fs.readFileSync(manifestPath, "utf-8")
+    ) as TrashManifest;
+
+    for (const slug of manifest.movedSlugs) {
+      const src = path.join(itemTrashDir, "components", slug);
+      const dest = path.join(libraryDir, slug);
+      if (fs.existsSync(src) && !fs.existsSync(dest)) {
+        moveDirectory(src, dest);
+      }
+    }
+
+    for (const entry of manifest.modifiedMetas) {
+      const metaPath = path.join(libraryDir, entry.slug, "meta.json");
+      if (fs.existsSync(path.join(libraryDir, entry.slug))) {
+        fs.writeFileSync(metaPath, entry.previousMetaRaw, "utf-8");
+      }
+    }
+
+    writeTaxonomiesFile(manifest.previousTaxonomies);
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify(manifest.previousSettings, null, 2) + "\n",
+      "utf-8"
+    );
+    fs.rmSync(itemTrashDir, { recursive: true, force: true });
+    logger.info("VAULT:trash", `Exclusão desfeita (${manifest.kind}): ${manifest.label}`);
+
+    return {
+      restored: true,
+      taxonomies: getTaxonomies(),
+      settings: getSettings(),
+      items: searchComponents(""),
+    };
+  }
+
+  function purgeTrash(trashId: string): boolean {
+    const safeId = path.basename(trashId);
+    const existingTimer = purgeTimers.get(safeId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      purgeTimers.delete(safeId);
+    }
+    const itemTrashDir = path.join(trashRootDir, safeId);
+    if (!fs.existsSync(itemTrashDir)) return false;
+    fs.rmSync(itemTrashDir, { recursive: true, force: true });
+    logger.info("VAULT:trash", `Item expurgado definitivamente: ${safeId}`);
+    return true;
+  }
+
+  function buildComponentZipEntries(targetSlugs: string[]): {
+    entries: Record<string, Buffer | string>;
+    includedSlugs: string[];
+  } {
+    const entries: Record<string, Buffer | string> = {};
+    const includedSlugs: string[] = [];
+
+    for (const rawSlug of targetSlugs) {
+      const slug = path.basename(rawSlug).trim();
+      const compDir = path.join(libraryDir, slug);
+      if (!fs.existsSync(compDir) || !fs.statSync(compDir).isDirectory()) continue;
+
+      let hasFiles = false;
+      for (const fileEntry of fs.readdirSync(compDir, { withFileTypes: true })) {
+        if (!fileEntry.isFile()) continue;
+        const lower = fileEntry.name.toLowerCase();
+        const ext = path.extname(lower);
+        if (CODE_EXTENSIONS.has(ext) || RESERVED_FILE_NAMES.has(lower)) {
+          entries[`components/${slug}/${fileEntry.name}`] = fs.readFileSync(
+            path.join(compDir, fileEntry.name)
+          );
+          hasFiles = true;
+        }
+      }
+      if (hasFiles) {
+        includedSlugs.push(slug);
+      }
+    }
+
+    return { entries, includedSlugs };
+  }
+
+  function createBackupZip(): Buffer {
+    const slugs = listComponentDirs();
+    const { entries, includedSlugs } = buildComponentZipEntries(slugs);
+    const taxonomies = getTaxonomies();
+    const settings = getSettings();
+
+    entries["_taxonomies.json"] = JSON.stringify(taxonomies, null, 2) + "\n";
+    entries["_settings.json"] = JSON.stringify(settings, null, 2) + "\n";
+    entries["vault-package.json"] =
+      JSON.stringify(
+        {
+          format: "react-component-vault",
+          version: 1,
+          kind: "backup",
+          exportedAt: new Date().toISOString(),
+          slugs: includedSlugs,
+        },
+        null,
+        2
+      ) + "\n";
+
+    logger.info("VAULT:backup", `Backup ZIP criado com ${includedSlugs.length} componente(s)`);
+    return createZipArchive(entries);
+  }
+
+  function createExportZip(slugs: string[]): Buffer {
+    const unique = Array.from(
+      new Set(slugs.map((s) => path.basename(s).trim()).filter(Boolean))
+    );
+    if (unique.length === 0) {
+      throw new VaultValidationError("Selecione pelo menos um componente para exportar.");
+    }
+
+    const { entries, includedSlugs } = buildComponentZipEntries(unique);
+    if (includedSlugs.length === 0) {
+      throw new VaultValidationError("Nenhum componente válido encontrado para exportar.");
+    }
+
+    const tagSet = new Map<string, string>();
+    const projectSet = new Set<string>();
+    const knownDeps = getKnownDependencyKeys();
+
+    for (const slug of includedSlugs) {
+      const rec = readComponentFolder(slug);
+      if (!rec) continue;
+      for (const t of rec.meta.tags) {
+        if (!isReservedStackAlias(t, knownDeps)) {
+          tagSet.set(tagKey(t), t);
+        }
+      }
+      for (const p of rec.meta.collections) {
+        const norm = normalizeProjectPath(p);
+        if (norm) {
+          projectSet.add(getProjectRoot(norm));
+          projectSet.add(norm);
+        }
+      }
+    }
+
+    const exportTax: TaxonomyStore = {
+      tags: Array.from(tagSet.values()).sort((a, b) =>
+        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+      ),
+      projects: Array.from(projectSet).sort((a, b) =>
+        a.localeCompare(b, "pt-BR", { sensitivity: "base" })
+      ),
+      seededDefaultTags: true,
+    };
+
+    entries["_taxonomies.json"] = JSON.stringify(exportTax, null, 2) + "\n";
+    entries["vault-package.json"] =
+      JSON.stringify(
+        {
+          format: "react-component-vault",
+          version: 1,
+          kind: "export",
+          exportedAt: new Date().toISOString(),
+          slugs: includedSlugs,
+        },
+        null,
+        2
+      ) + "\n";
+
+    logger.info("VAULT:export", `Pacote ZIP exportado com ${includedSlugs.length} componente(s)`);
+    return createZipArchive(entries);
+  }
+
+  function importZip(
+    zipBuffer: Buffer,
+    conflictMode: "rename" | "overwrite" = "rename"
+  ): ImportZipResult {
+    const archiveEntries = extractZipArchive(zipBuffer);
+    const currentTax = getTaxonomies();
+    const knownDeps = getKnownDependencyKeys();
+
+    const mergedTagMap = new Map<string, string>();
+    for (const t of currentTax.tags) {
+      mergedTagMap.set(tagKey(t), t);
+    }
+    const mergedProjectSet = new Set<string>(currentTax.projects);
+
+    if (archiveEntries["_taxonomies.json"]) {
+      try {
+        const pkgTax = JSON.parse(
+          archiveEntries["_taxonomies.json"].toString("utf-8")
+        ) as Partial<TaxonomyStore> & { categories?: string[]; collections?: string[] };
+        for (const t of [...(pkgTax.tags ?? []), ...(pkgTax.categories ?? [])]) {
+          const trimmed = String(t).trim();
+          if (trimmed && trimmed !== "Geral" && !isReservedStackAlias(trimmed, knownDeps)) {
+            if (!mergedTagMap.has(tagKey(trimmed))) {
+              mergedTagMap.set(tagKey(trimmed), trimmed);
+            }
+          }
+        }
+        for (const p of [...(pkgTax.projects ?? []), ...(pkgTax.collections ?? [])]) {
+          const norm = normalizeProjectPath(String(p));
+          if (norm) {
+            mergedProjectSet.add(getProjectRoot(norm));
+            mergedProjectSet.add(norm);
+          }
+        }
+      } catch {
+        // Ignore invalid _taxonomies.json in zip
+      }
+    }
+
+    const grouped = new Map<string, Record<string, Buffer>>();
+    for (const [rawEntryPath, buf] of Object.entries(archiveEntries)) {
+      const normalized = rawEntryPath.replace(/\\/g, "/").replace(/^\/+/, "");
+      const parts = normalized.split("/").filter(Boolean);
+      if (parts.length < 2) continue;
+
+      let rawSlug: string;
+      let fileName: string;
+      if (parts[0] === "components" && parts.length >= 3) {
+        rawSlug = parts[1];
+        fileName = path.basename(parts[parts.length - 1]);
+      } else if (!parts[0].startsWith("_") && !parts[0].startsWith(".")) {
+        rawSlug = parts[0];
+        fileName = path.basename(parts[parts.length - 1]);
+      } else {
+        continue;
+      }
+
+      if (!rawSlug || rawSlug.startsWith("_") || rawSlug.startsWith(".")) continue;
+      const lowerFile = fileName.toLowerCase();
+      const ext = path.extname(lowerFile);
+      if (!CODE_EXTENSIONS.has(ext) && !RESERVED_FILE_NAMES.has(lowerFile)) {
+        continue;
+      }
+
+      if (!grouped.has(rawSlug)) grouped.set(rawSlug, {});
+      grouped.get(rawSlug)![fileName] = buf;
+    }
+
+    const importedSlugs: string[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const [rawSlug, filesMap] of grouped.entries()) {
+      const hasCode = Object.keys(filesMap).some((fn) =>
+        CODE_EXTENSIONS.has(path.extname(fn).toLowerCase())
+      );
+      if (!hasCode) continue;
+
+      const baseSlug = slugify(rawSlug);
+      const existingDir = path.join(libraryDir, baseSlug);
+      let targetSlug = baseSlug;
+
+      if (fs.existsSync(existingDir)) {
+        if (conflictMode === "overwrite") {
+          fs.rmSync(existingDir, { recursive: true, force: true });
+          targetSlug = baseSlug;
+        } else {
+          targetSlug = resolveUniqueSlug(baseSlug);
+        }
+      }
+
+      const targetDir = path.join(libraryDir, targetSlug);
+      fs.mkdirSync(targetDir, { recursive: true });
+
+      for (const [fileName, buf] of Object.entries(filesMap)) {
+        if (fileName.toLowerCase() === "meta.json") continue;
+        fs.writeFileSync(path.join(targetDir, fileName), buf);
+      }
+
+      if (filesMap["meta.json"]) {
+        try {
+          const parsed = JSON.parse(
+            filesMap["meta.json"].toString("utf-8")
+          ) as Partial<ComponentMeta>;
+          const rawImportedTags = Array.isArray(parsed.tags) ? [...parsed.tags] : [];
+          if (
+            typeof parsed.category === "string" &&
+            parsed.category.trim() &&
+            parsed.category.trim() !== "Geral"
+          ) {
+            rawImportedTags.push(parsed.category.trim());
+          }
+          const cleanedTags: string[] = [];
+          const seenT = new Set<string>();
+          for (const t of rawImportedTags) {
+            const trimmed = String(t).trim();
+            if (!trimmed || isReservedStackAlias(trimmed, knownDeps)) continue;
+            const k = tagKey(trimmed);
+            if (seenT.has(k)) continue;
+            seenT.add(k);
+            const canonical = mergedTagMap.get(k) ?? trimmed;
+            mergedTagMap.set(k, canonical);
+            cleanedTags.push(canonical);
+          }
+
+          const cleanedCollections = normalizeProjectList(
+            Array.isArray(parsed.collections) ? parsed.collections : []
+          );
+          for (const col of cleanedCollections) {
+            mergedProjectSet.add(getProjectRoot(col));
+            mergedProjectSet.add(col);
+          }
+
+          const updatedMeta = {
+            ...parsed,
+            slug: targetSlug,
+            tags: cleanedTags,
+            category: cleanedTags[0] || "Geral",
+            collections: cleanedCollections,
+            updatedAt: nowIso,
+          };
+          fs.writeFileSync(
+            path.join(targetDir, "meta.json"),
+            JSON.stringify(updatedMeta, null, 2) + "\n",
+            "utf-8"
+          );
+        } catch {
+          // If meta.json in zip is invalid, write raw and let readComponentFolder handle warning
+          fs.writeFileSync(path.join(targetDir, "meta.json"), filesMap["meta.json"]);
+        }
+      } else {
+        readComponentFolder(targetSlug);
+      }
+
+      importedSlugs.push(targetSlug);
+    }
+
+    if (importedSlugs.length === 0) {
+      throw new VaultValidationError(
+        "Nenhum componente válido encontrado no arquivo ZIP."
+      );
+    }
+
+    writeTaxonomiesFile({
+      tags: Array.from(mergedTagMap.values()),
+      projects: Array.from(mergedProjectSet),
+      seededDefaultTags: true,
+    });
+
+    logger.info("VAULT:import", `Importados ${importedSlugs.length} componente(s) de arquivo ZIP`);
+
+    return {
+      importedSlugs,
+      taxonomies: getTaxonomies(),
+      items: searchComponents(""),
+    };
   }
 
   return {
@@ -633,5 +1903,14 @@ export function createVaultStorage(
     searchComponents,
     getTaxonomies,
     updateTaxonomies,
+    bulkUpdateComponents,
+    stageDelete,
+    restoreTrash,
+    purgeTrash,
+    getSettings,
+    updateSettings,
+    createBackupZip,
+    createExportZip,
+    importZip,
   };
 }

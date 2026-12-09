@@ -2,6 +2,10 @@ export type StylingKind = "tailwind" | "css" | "css-modules";
 
 export type PreviewBackground = "dark" | "light";
 
+export type ThemePreference = "dark" | "light" | "system";
+
+export type CatalogSortBy = "recent" | "name" | "favorites";
+
 export interface ComponentMeta {
   slug: string;
   name: string;
@@ -35,6 +39,26 @@ export interface SearchResultItem {
 }
 
 export interface TaxonomyStore {
-  categories: string[];
-  collections: string[];
+  tags: string[];
+  projects: string[];
+  seededDefaultTags?: boolean;
+}
+
+export interface VaultSettings {
+  theme: ThemePreference;
+  defaultSortBy: CatalogSortBy;
+  defaultTag: string | null;
+  defaultPreviewBg: PreviewBackground;
+  optimizedMode: boolean;
+}
+
+export type TrashTargetKind = "components" | "project" | "subfolder" | "tag";
+
+export interface TrashSummary {
+  trashId: string;
+  kind: TrashTargetKind;
+  label: string;
+  deletedComponentsCount: number;
+  unlinkedComponentsCount: number;
+  expiresAt: number;
 }

@@ -8,6 +8,20 @@
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>React Component Vault</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("vault-theme");
+          var isDark =
+            pref === "light"
+              ? false
+              : pref === "system"
+                ? window.matchMedia("(prefers-color-scheme: dark)").matches
+                : true;
+          document.documentElement.classList.toggle("dark", isDark);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="antialiased">
     <div id="root"></div>

@@ -26,6 +26,8 @@ auth.json
 
 # Backups, archives & local dumps
 backups/
+/library/_trash/
+/library/_settings.json
 *.sql
 *.sqlite
 *.sqlite3

@@ -7,7 +7,7 @@ import { createLogger } from "./logger";
 import { createVaultStorage } from "./vault";
 import { handleApiRequest } from "./api-handler";
 
-const MAX_RAW_BODY_BYTES = 6 * 1024 * 1024;
+const MAX_RAW_BODY_BYTES = 50 * 1024 * 1024;
 
 function readRawBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -16,7 +16,7 @@ function readRawBody(req: IncomingMessage): Promise<Buffer> {
     req.on("data", (chunk: Buffer) => {
       total += chunk.length;
       if (total > MAX_RAW_BODY_BYTES) {
-        reject(new Error("Corpo da requisição excede 6MB"));
+        reject(new Error("Corpo da requisição excede 50MB"));
         req.destroy();
         return;
       }
@@ -61,6 +61,7 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
     const sseClients = new Set<ServerResponse>();
     const watcher = chokidar.watch(libraryDir, {
       ignoreInitial: true,
+      ignored: /(^|[\\/])(_trash|_settings\.json)([\\/]|$)/,
       awaitWriteFinish: { stabilityThreshold: 150, pollInterval: 50 },
     });
 
@@ -118,11 +119,14 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
       let body: unknown;
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
         const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
-        if (
+        const isBinaryRoute =
           req.method === "POST" &&
           (contentType.startsWith("image/") ||
-            contentType.startsWith("application/octet-stream"))
-        ) {
+            contentType.startsWith("application/zip") ||
+            contentType.startsWith("application/octet-stream") ||
+            url.startsWith("/api/import"));
+
+        if (isBinaryRoute) {
           try {
             body = await readRawBody(req);
           } catch (err) {
@@ -167,7 +171,20 @@ export function vaultApiPlugin(projectRoot: string): Plugin {
         return next();
       }
 
-      res.writeHead(response.status, { "Content-Type": "application/json; charset=utf-8" });
+      if (response.rawBody !== undefined) {
+        res.writeHead(response.status, {
+          "Content-Type": "application/octet-stream",
+          ...(response.headers ?? {}),
+          "Content-Length": String(response.rawBody.length),
+        });
+        res.end(response.rawBody);
+        return;
+      }
+
+      res.writeHead(response.status, {
+        "Content-Type": "application/json; charset=utf-8",
+        ...(response.headers ?? {}),
+      });
       res.end(JSON.stringify(response.body));
     });
   };

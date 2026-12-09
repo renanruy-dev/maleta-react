@@ -1,118 +1,132 @@
-import type { SearchResultItem, StylingKind } from "../shared/types";
+import type {
+  CatalogSortBy,
+  SearchResultItem,
+  TaxonomyStore,
+} from "../shared/types";
+import {
+  BUILT_IN_STACK_TAGS,
+  getEffectiveComponentTags,
+  getProjectRoot,
+  isReservedStackAlias,
+  normalizeProjectPath,
+  tagKey,
+} from "./tags";
 
-export type CatalogSortBy = "recent" | "name" | "favorites";
+export type { CatalogSortBy };
 
 export interface CatalogFilterState {
   onlyFavorites: boolean;
-  category: string | null;
-  collection: string | null;
-  stack: string | null;
-  tag: string | null;
+  projectPath: string | null;
+  selectedTags: string[];
   sortBy: CatalogSortBy;
-}
-
-export interface StackFacet {
-  key: string;
-  label: string;
-  kind: "styling" | "dependency";
-  count: number;
 }
 
 export interface TagFacet {
   tag: string;
   count: number;
+  locked: boolean;
 }
 
 export interface CatalogFacets {
-  categoryCounts: Record<string, number>;
-  collectionCounts: Record<string, number>;
-  stackOptions: StackFacet[];
-  tagOptions: TagFacet[];
+  projectCounts: Record<string, number>;
+  tagFacets: TagFacet[];
 }
 
-const STYLING_ORDER: StylingKind[] = ["tailwind", "css", "css-modules"];
-
-export function getStackLabel(key: string): string {
-  switch (key) {
-    case "tailwind":
-      return "Tailwind";
-    case "css":
-      return "CSS";
-    case "css-modules":
-      return "CSS Modules";
-    default:
-      return key;
+export function computeCatalogFacets(
+  items: SearchResultItem[],
+  taxonomies?: TaxonomyStore
+): CatalogFacets {
+  const projectCounts: Record<string, number> = {};
+  for (const rawProj of taxonomies?.projects ?? []) {
+    const norm = normalizeProjectPath(rawProj);
+    if (!norm) continue;
+    if (!(norm in projectCounts)) projectCounts[norm] = 0;
+    const root = getProjectRoot(norm);
+    if (!(root in projectCounts)) projectCounts[root] = 0;
   }
-}
 
-export function computeCatalogFacets(items: SearchResultItem[]): CatalogFacets {
-  const categoryCounts: Record<string, number> = {};
-  const collectionCounts: Record<string, number> = {};
-  const stylingCounts = new Map<StylingKind, number>();
-  const dependencyCounts = new Map<string, number>();
-  const tagCounts = new Map<string, number>();
+  const canonicalUserTagMap = new Map<string, string>();
+  for (const t of taxonomies?.tags ?? []) {
+    const trimmed = t.trim();
+    if (!trimmed) continue;
+    const key = tagKey(trimmed);
+    if (!canonicalUserTagMap.has(key)) {
+      canonicalUserTagMap.set(key, trimmed);
+    }
+  }
+
+  const tagMap = new Map<string, TagFacet>();
+  const ensureTagFacet = (label: string, locked: boolean) => {
+    const key = tagKey(label);
+    if (!key) return;
+    const existing = tagMap.get(key);
+    if (!existing) {
+      tagMap.set(key, { tag: label, count: 0, locked });
+    } else if (locked && !existing.locked) {
+      existing.locked = true;
+      existing.tag = label;
+    }
+  };
+
+  for (const builtIn of BUILT_IN_STACK_TAGS) {
+    ensureTagFacet(builtIn.label, true);
+  }
+
+  const knownDepsLower = new Set<string>();
+  for (const { component } of items) {
+    for (const dep of component.meta.dependencies) {
+      const trimmed = dep.trim();
+      if (trimmed) {
+        knownDepsLower.add(tagKey(trimmed));
+        ensureTagFacet(trimmed, true);
+      }
+    }
+  }
+
+  for (const t of taxonomies?.tags ?? []) {
+    const trimmed = t.trim();
+    if (!trimmed || isReservedStackAlias(trimmed, knownDepsLower)) continue;
+    ensureTagFacet(trimmed, false);
+  }
 
   for (const { component } of items) {
     const { meta } = component;
-    if (meta.category) {
-      categoryCounts[meta.category] = (categoryCounts[meta.category] ?? 0) + 1;
+
+    const countedPathsForComponent = new Set<string>();
+    for (const rawCol of meta.collections) {
+      const norm = normalizeProjectPath(rawCol);
+      if (!norm) continue;
+      if (!countedPathsForComponent.has(norm)) {
+        countedPathsForComponent.add(norm);
+        projectCounts[norm] = (projectCounts[norm] ?? 0) + 1;
+      }
+      const root = getProjectRoot(norm);
+      if (!countedPathsForComponent.has(root)) {
+        countedPathsForComponent.add(root);
+        projectCounts[root] = (projectCounts[root] ?? 0) + 1;
+      }
     }
 
-    for (const col of meta.collections) {
-      collectionCounts[col] = (collectionCounts[col] ?? 0) + 1;
-    }
-
-    for (const st of meta.styling) {
-      stylingCounts.set(st, (stylingCounts.get(st) ?? 0) + 1);
-    }
-
-    for (const dep of meta.dependencies) {
-      dependencyCounts.set(dep, (dependencyCounts.get(dep) ?? 0) + 1);
-    }
-
-    for (const tag of meta.tags) {
-      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
-    }
-  }
-
-  const stackOptions: StackFacet[] = [];
-  for (const st of STYLING_ORDER) {
-    const count = stylingCounts.get(st);
-    if (count) {
-      stackOptions.push({
-        key: st,
-        label: getStackLabel(st),
-        kind: "styling",
-        count,
-      });
+    const effective = getEffectiveComponentTags(meta, canonicalUserTagMap);
+    const countedTagsForComponent = new Set<string>();
+    for (const et of effective) {
+      const key = tagKey(et.label);
+      if (countedTagsForComponent.has(key)) continue;
+      countedTagsForComponent.add(key);
+      ensureTagFacet(et.label, et.locked);
+      const entry = tagMap.get(key)!;
+      entry.count += 1;
     }
   }
 
-  const sortedDeps = Array.from(dependencyCounts.entries()).sort((a, b) => {
-    if (b[1] !== a[1]) return b[1] - a[1];
-    return a[0].localeCompare(b[0], "pt-BR", { sensitivity: "base" });
+  const tagFacets = Array.from(tagMap.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return a.tag.localeCompare(b.tag, "pt-BR", { sensitivity: "base" });
   });
-  for (const [dep, count] of sortedDeps) {
-    stackOptions.push({
-      key: dep,
-      label: dep,
-      kind: "dependency",
-      count,
-    });
-  }
-
-  const tagOptions: TagFacet[] = Array.from(tagCounts.entries())
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      return a.tag.localeCompare(b.tag, "pt-BR", { sensitivity: "base" });
-    });
 
   return {
-    categoryCounts,
-    collectionCounts,
-    stackOptions,
-    tagOptions,
+    projectCounts,
+    tagFacets,
   };
 }
 
@@ -120,21 +134,37 @@ export function filterAndSortCatalog(
   items: SearchResultItem[],
   filters: CatalogFilterState
 ): SearchResultItem[] {
+  const selectedTagKeys = filters.selectedTags.map(tagKey).filter(Boolean);
+  const normalizedProjectFilter = filters.projectPath
+    ? normalizeProjectPath(filters.projectPath)
+    : null;
+
   const filtered = items.filter(({ component }) => {
     const { meta } = component;
     if (filters.onlyFavorites && !meta.favorite) return false;
-    if (filters.category && meta.category !== filters.category) return false;
-    if (filters.collection && !meta.collections.includes(filters.collection)) {
-      return false;
+
+    if (normalizedProjectFilter) {
+      const isSubfolder = normalizedProjectFilter.includes("/");
+      const matchesProject = meta.collections.some((rawCol) => {
+        const col = normalizeProjectPath(rawCol);
+        if (!col) return false;
+        if (isSubfolder) {
+          return col === normalizedProjectFilter;
+        }
+        return col === normalizedProjectFilter || col.startsWith(`${normalizedProjectFilter}/`);
+      });
+      if (!matchesProject) return false;
     }
-    if (filters.stack) {
-      const hasStyling = (meta.styling as string[]).includes(filters.stack);
-      const hasDep = meta.dependencies.includes(filters.stack);
-      if (!hasStyling && !hasDep) return false;
+
+    if (selectedTagKeys.length > 0) {
+      const componentTagKeys = new Set(
+        getEffectiveComponentTags(meta).map((t) => tagKey(t.label))
+      );
+      for (const reqKey of selectedTagKeys) {
+        if (!componentTagKeys.has(reqKey)) return false;
+      }
     }
-    if (filters.tag && !meta.tags.includes(filters.tag)) {
-      return false;
-    }
+
     return true;
   });
 
@@ -157,7 +187,6 @@ export function filterAndSortCatalog(
       return metaA.name.localeCompare(metaB.name, "pt-BR", { sensitivity: "base" });
     }
 
-    // "recent"
     const timeDiff =
       Date.parse(metaB.updatedAt || "0") - Date.parse(metaA.updatedAt || "0");
     if (timeDiff !== 0) return timeDiff;
