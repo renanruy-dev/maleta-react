@@ -5,6 +5,7 @@ export interface ScaledIframePreviewProps {
   title: string;
   baseWidth?: number;
   baseHeight?: number;
+  contentScale?: number;
   className?: string;
 }
 
@@ -13,6 +14,7 @@ export function ScaledIframePreview({
   title,
   baseWidth = 1280,
   baseHeight = 800,
+  contentScale = 1,
   className = "",
 }: ScaledIframePreviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -46,19 +48,20 @@ export function ScaledIframePreview({
     return () => window.removeEventListener("resize", updateSize);
   }, []);
 
-  const scale =
+  const baseScale =
     size.width > 0 && size.height > 0
       ? Math.min(size.width / baseWidth, size.height / baseHeight)
       : 0;
-  const offsetX = scale > 0 ? (size.width - baseWidth * scale) / 2 : 0;
-  const offsetY = scale > 0 ? (size.height - baseHeight * scale) / 2 : 0;
+  const safeContentScale =
+    Number.isFinite(contentScale) && contentScale > 0 ? contentScale : 1;
+  const totalScale = baseScale * safeContentScale;
 
   return (
     <div
       ref={containerRef}
       className={`relative w-full h-full overflow-hidden pointer-events-none select-none ${className}`}
     >
-      {scale > 0 && (
+      {baseScale > 0 && (
         <iframe
           title={title}
           src={src}
@@ -69,10 +72,10 @@ export function ScaledIframePreview({
             width: `${baseWidth}px`,
             height: `${baseHeight}px`,
             position: "absolute",
-            top: `${offsetY}px`,
-            left: `${offsetX}px`,
-            transform: `scale(${scale})`,
-            transformOrigin: "top left",
+            top: "50%",
+            left: "50%",
+            transform: `translate(-50%, -50%) scale(${totalScale})`,
+            transformOrigin: "center center",
           }}
         />
       )}

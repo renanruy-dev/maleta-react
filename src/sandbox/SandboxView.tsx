@@ -117,20 +117,28 @@ export function SandboxView({ slug }: { slug: string }) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stageContentRef = useRef<HTMLDivElement | null>(null);
   const autoCapturedRef = useRef(false);
+  const autoDemoReadyRef = useRef(false);
   const fitScaleRef = useRef(1);
   const [fitScale, setFitScale] = useState(1);
+  const [captureScaleArmed, setCaptureScaleArmed] = useState(false);
 
   const [record, setRecord] = useState<ComponentRecord | null>(null);
   const [LoadedComp, setLoadedComp] =
     useState<React.ComponentType<Record<string, unknown>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const isInternalScaleActive =
+    (mode === "capture" && captureScaleArmed) ||
+    (mode === "autodemo" && fitScale < 1);
+  const isInternalScaleActiveRef = useRef(isInternalScaleActive);
+  isInternalScaleActiveRef.current = isInternalScaleActive;
+
   const recomputeFitScale = useCallback(() => {
     if (mode !== "capture" && mode !== "autodemo") return;
     const contentEl = stageContentRef.current;
     if (!contentEl) return;
 
-    const prevScale = fitScaleRef.current || 1;
+    const prevScale = isInternalScaleActiveRef.current ? fitScaleRef.current || 1 : 1;
     const { width: naturalW, height: naturalH } = measureVisualBounds(
       contentEl,
       prevScale
@@ -146,6 +154,7 @@ export function SandboxView({ slug }: { slug: string }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
+    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
     document.body.style.backgroundColor = isDark ? "#09090b" : "#ffffff";
     document.body.style.color = isDark ? "#f4f4f5" : "#18181b";
 
@@ -164,6 +173,8 @@ export function SandboxView({ slug }: { slug: string }) {
     const injectedStyles: HTMLStyleElement[] = [];
 
     autoCapturedRef.current = false;
+    autoDemoReadyRef.current = false;
+    setCaptureScaleArmed(false);
     setLoadError(null);
     setLoadedComp(null);
 
@@ -231,11 +242,13 @@ export function SandboxView({ slug }: { slug: string }) {
     };
   }, [slug, mode]);
 
-  // Keep dynamic fit-scale synchronized in card/autodemo modes as styles & fonts settle
+  // Keep dynamic fit-scale synchronized in autodemo mode (capture scales only after settle)
   useEffect(() => {
-    if ((mode !== "capture" && mode !== "autodemo") || !LoadedComp) {
-      fitScaleRef.current = 1;
-      setFitScale(1);
+    if (mode !== "autodemo" || !LoadedComp) {
+      if (mode !== "capture") {
+        fitScaleRef.current = 1;
+        setFitScale(1);
+      }
       return;
     }
 
@@ -278,8 +291,10 @@ export function SandboxView({ slug }: { slug: string }) {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
       if (!cancelled && window.parent !== window) {
+        autoDemoReadyRef.current = true;
+        const reportedFitScale = fitScaleRef.current >= 1 ? fitScaleRef.current : 1;
         window.parent.postMessage(
-          { type: AUTODEMO_READY_MSG, slug },
+          { type: AUTODEMO_READY_MSG, slug, fitScale: reportedFitScale },
           window.location.origin
         );
       }
@@ -290,6 +305,18 @@ export function SandboxView({ slug }: { slug: string }) {
       cancelled = true;
     };
   }, [mode, LoadedComp, record, slug, recomputeFitScale]);
+
+  // Keep parent autodemo scale synchronized if fitScale settles slightly after ready
+  useEffect(() => {
+    if (mode !== "autodemo" || !autoDemoReadyRef.current || window.parent === window) {
+      return;
+    }
+    const reportedFitScale = fitScale >= 1 ? fitScale : 1;
+    window.parent.postMessage(
+      { type: AUTODEMO_READY_MSG, slug, fitScale: reportedFitScale },
+      window.location.origin
+    );
+  }, [mode, slug, fitScale]);
 
   // Manual capture listener via same-origin postMessage from Modal stage
   useEffect(() => {
@@ -362,7 +389,9 @@ export function SandboxView({ slug }: { slug: string }) {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
         );
         await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
+        if (cancelled) return;
         recomputeFitScale();
+        setCaptureScaleArmed(true);
         await new Promise<void>((resolve) =>
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
         );
@@ -420,9 +449,9 @@ export function SandboxView({ slug }: { slug: string }) {
   const stageClass =
     mode === "capture"
       ? `${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} w-[1280px] h-[800px] overflow-hidden flex items-center justify-center pointer-events-none select-none`
-      : `${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} min-h-screen w-full flex items-center justify-center ${
-          mode === "autodemo" ? "pointer-events-none select-none overflow-hidden" : ""
-        }`;
+      : mode === "autodemo"
+        ? `${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} min-h-screen w-full flex items-center justify-center pointer-events-none select-none overflow-hidden`
+        : `${isDark ? "dark bg-zinc-950 text-zinc-100" : "bg-white text-zinc-900"} min-h-dvh w-full overflow-x-hidden flex items-center justify-center p-4`;
 
   return (
     <div ref={stageRef} className={stageClass}>
@@ -451,9 +480,9 @@ export function SandboxView({ slug }: { slug: string }) {
         ) : LoadedComp && record ? (
           <div
             ref={stageContentRef}
-            className="w-full flex items-center justify-center"
+            className="w-full min-w-0 flex items-center justify-center"
             style={
-              mode === "capture" || mode === "autodemo"
+              isInternalScaleActive
                 ? {
                     transform: `scale(${fitScale})`,
                     transformOrigin: "center center",

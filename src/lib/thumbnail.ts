@@ -12,6 +12,7 @@ export const AUTODEMO_READY_MSG = "vault:autodemo-ready";
 export interface AutoDemoReadyMessage {
   type: typeof AUTODEMO_READY_MSG;
   slug: string;
+  fitScale?: number;
 }
 
 export interface CaptureRequestMessage {

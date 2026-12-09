@@ -136,7 +136,10 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
-  const [readyAutoDemoSlug, setReadyAutoDemoSlug] = useState<string | null>(null);
+  const [readyAutoDemo, setReadyAutoDemo] = useState<{
+    slug: string;
+    fitScale: number;
+  } | null>(null);
   const hoveredSlugRef = useRef<string | null>(null);
   hoveredSlugRef.current = hoveredSlug;
   const hoverTimerRef = useRef<number | null>(null);
@@ -299,7 +302,13 @@ export function App() {
 
       if (data.type === AUTODEMO_READY_MSG) {
         if (data.slug === hoveredSlugRef.current) {
-          setReadyAutoDemoSlug(data.slug);
+          const nextScale =
+            typeof data.fitScale === "number" &&
+            Number.isFinite(data.fitScale) &&
+            data.fitScale > 0
+              ? data.fitScale
+              : 1;
+          setReadyAutoDemo({ slug: data.slug, fitScale: nextScale });
         }
         return;
       }
@@ -489,7 +498,7 @@ export function App() {
     if (selectionMode) return;
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
-      setReadyAutoDemoSlug((prev) => (prev === slug ? prev : null));
+      setReadyAutoDemo((prev) => (prev?.slug === slug ? prev : null));
       setHoveredSlug(slug);
     }, 180);
   };
@@ -497,7 +506,7 @@ export function App() {
   const handleCardMouseLeave = () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     setHoveredSlug(null);
-    setReadyAutoDemoSlug(null);
+    setReadyAutoDemo(null);
   };
 
   const copyText = async (key: string, value: string) => {
@@ -893,9 +902,9 @@ export function App() {
 
   const viewportWidthClass =
     viewport === "mobile"
-      ? "w-[375px]"
+      ? "w-[375px] max-w-full"
       : viewport === "tablet"
-        ? "w-[768px]"
+        ? "w-[768px] max-w-full"
         : "w-full";
 
   const viewTitle = selectedProjectPath
@@ -1210,12 +1219,17 @@ export function App() {
                         {showLiveAutoDemo && (
                           <div
                             className={`absolute inset-0 transition-opacity duration-200 pointer-events-none ${
-                              readyAutoDemoSlug === meta.slug ? "opacity-100" : "opacity-0"
+                              readyAutoDemo?.slug === meta.slug ? "opacity-100" : "opacity-0"
                             }`}
                           >
                             <ScaledIframePreview
                               title={`AutoDemo ${meta.name}`}
                               src={`/sandbox/${meta.slug}?mode=autodemo&bg=${meta.defaultPreviewBg}`}
+                              contentScale={
+                                readyAutoDemo?.slug === meta.slug
+                                  ? readyAutoDemo.fitScale
+                                  : 1
+                              }
                             />
                           </div>
                         )}
@@ -1586,7 +1600,7 @@ export function App() {
                 {/* Live Component Stage */}
                 <div className="flex-1 min-h-0 p-4 flex items-stretch overflow-auto">
                   <div
-                    className={`${viewportWidthClass} mx-auto h-full min-h-[280px] shrink-0 rounded-xl overflow-hidden border border-zinc-300/90 dark:border-zinc-800 shadow-sm transition-all duration-200`}
+                    className={`${viewportWidthClass} mx-auto h-full min-h-[280px] shrink-0 rounded-xl overflow-hidden border border-zinc-300/90 dark:border-zinc-800 shadow-sm transition-colors`}
                   >
                     <iframe
                       ref={modalIframeRef}
